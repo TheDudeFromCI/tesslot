@@ -1139,8 +1139,13 @@ fn local_single_target_sgd_restart_matches_four_continuous_updates() {
                 "--learning-rate",
                 rate,
             ]);
+        if name == "stopped" {
+            command.args(["--checkpoint-every", "2"]);
+        }
         if resume {
-            command.arg("--resume").arg(temp.path().join("stopped"));
+            command
+                .arg("--resume")
+                .arg(temp.path().join("stopped.step-2"));
         } else {
             command.arg("--pretrained").arg(&converted);
         }
@@ -1150,7 +1155,7 @@ fn local_single_target_sgd_restart_matches_four_continuous_updates() {
     let mut losses = Vec::new();
     for (name, steps, resume) in [
         ("continuous", 4, false),
-        ("stopped", 2, false),
+        ("stopped", 3, false),
         ("resumed", 2, true),
     ] {
         let result = run(name, steps, resume, "0.0001", &export);
@@ -1171,7 +1176,23 @@ fn local_single_target_sgd_restart_matches_four_continuous_updates() {
                 .count(),
             steps
         );
+        let periodic: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == "intermediate_checkpoint_saved")
+            .collect();
+        if name == "stopped" {
+            assert_eq!(periodic.len(), 1);
+            assert_eq!(periodic[0]["step"], 2);
+            assert_eq!(
+                periodic[0]["path"].as_str().map(std::path::Path::new),
+                Some(temp.path().join("stopped.step-2").as_path())
+            );
+            assert!(temp.path().join("stopped.step-2/manifest.json").is_file());
+        } else {
+            assert!(periodic.is_empty());
+        }
         let saved = events.last().unwrap();
+        assert_eq!(saved["event"], "checkpoint_saved");
         assert_eq!(saved["optimizer"], "sgd-no-momentum/1");
         assert_eq!(saved["single_target"], true);
         let after = saved["final_single_target_loss"].as_f64().unwrap();
@@ -1217,7 +1238,7 @@ fn local_single_target_sgd_restart_matches_four_continuous_updates() {
     let bad_dataset = run("bad-dataset", 1, true, "0.0001", &changed);
     assert!(!bad_dataset.status.success());
     assert!(!temp.path().join("bad-dataset").exists());
-    let manifest = temp.path().join("stopped/manifest.json");
+    let manifest = temp.path().join("stopped.step-2/manifest.json");
     let mut state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
     state["remix"]["completed_samples"] = serde_json::json!(1);

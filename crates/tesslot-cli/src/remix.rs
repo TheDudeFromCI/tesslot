@@ -2,7 +2,7 @@
 use clap::{Args, ValueEnum};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufReader, Read},
     path::{Path, PathBuf},
@@ -39,6 +39,9 @@ pub(crate) struct Options {
         conflicts_with = "no_checkpoint"
     )]
     output: Option<PathBuf>,
+    /// Publish an intermediate checkpoint at every Nth total update before the final output.
+    #[arg(long, requires = "output")]
+    checkpoint_every: Option<u64>,
     /// Explicitly discard updated weights after this diagnostic; no checkpoint is published.
     #[arg(long)]
     no_checkpoint: bool,
@@ -123,9 +126,33 @@ pub(crate) fn run(options: Options) -> Result<()> {
     run_with(options, None)
 }
 type LocalInput = (Option<PathBuf>, Option<PathBuf>, usize);
+
+fn check_export_unchanged(export: &Path, expected_hash: &str) -> Result<()> {
+    if fingerprint(export)? != expected_hash {
+        return Err("training export changed; refusing to publish a checkpoint".into());
+    }
+    Ok(())
+}
+
+fn save_checkpoint(model: &Model, output: &Path) -> Result<()> {
+    eprintln!(
+        "{}",
+        serde_json::json!({"phase":"saving_training_checkpoint","step":model.step})
+    );
+    model.save(output)?;
+    eprintln!(
+        "{}",
+        serde_json::json!({"phase":"training_checkpoint_saved","step":model.step})
+    );
+    Ok(())
+}
+
 fn run_with(options: Options, local: Option<LocalInput>) -> Result<()> {
     if !(1..=4000).contains(&options.steps) {
         return Err("use 1..4000 complete-trajectory updates".into());
+    }
+    if options.checkpoint_every == Some(0) {
+        return Err("checkpoint interval must be positive".into());
     }
     if options
         .learning_rate
@@ -238,6 +265,29 @@ fn run_with(options: Options, local: Option<LocalInput>) -> Result<()> {
             serde_json::json!({"event":"persistent_state_estimate","bytes":model.estimate(),"excludes":"activations, attention temporaries, allocator overhead and checkpoint serialization"})
         );
     }
+    let final_step = model
+        .step
+        .checked_add(options.steps as u64)
+        .ok_or("training step overflow")?;
+    let mut intermediate = BTreeMap::new();
+    if let (Some(output), Some(interval)) = (&options.output, options.checkpoint_every) {
+        let name = output
+            .file_name()
+            .ok_or("checkpoint output must name a directory")?;
+        for step in (model.step + 1..final_step).filter(|step| step.is_multiple_of(interval)) {
+            let mut checkpoint_name = name.to_os_string();
+            checkpoint_name.push(format!(".step-{step}"));
+            let path = output.with_file_name(checkpoint_name);
+            match path.symlink_metadata() {
+                Ok(_) => {
+                    return Err(format!("checkpoint destination exists: {}", path.display()).into());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+            intermediate.insert(step, path);
+        }
+    }
     let hash = fingerprint(&options.export)?;
     model.bind_remix_dataset(hash.clone())?;
     // Validate the entire file, including suffixes not reached in this invocation,
@@ -324,6 +374,14 @@ fn run_with(options: Options, local: Option<LocalInput>) -> Result<()> {
                 "{}",
                 serde_json::json!({"event":"optimizer_updated","sample_id":sample.metadata.sample_id,"trajectory_uuid":sample.metadata.trajectory_uuid,"chunks":sample.chunk_ends.len(),"effective_target_weight":sample.rows.iter().map(|r|r.loss_weight).sum::<f64>(),"metrics":metric})
             );
+            if let Some(path) = intermediate.get(&model.step) {
+                check_export_unchanged(&options.export, &hash)?;
+                save_checkpoint(&model, path)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"event":"intermediate_checkpoint_saved","path":path.to_string_lossy(),"step":model.step})
+                );
+            }
             remaining -= 1;
             if remaining == 0 {
                 break;
@@ -334,9 +392,7 @@ fn run_with(options: Options, local: Option<LocalInput>) -> Result<()> {
         }
         skip = 0;
     }
-    if fingerprint(&options.export)? != hash {
-        return Err("export changed during training; checkpoint was not published".into());
-    }
+    check_export_unchanged(&options.export, &hash)?;
     if let (Some(path), Some(hash)) = (&options.validation_export, &validation_hash) {
         if fingerprint(path)? != *hash {
             return Err("validation export changed during training".into());
@@ -354,21 +410,9 @@ fn run_with(options: Options, local: Option<LocalInput>) -> Result<()> {
     } else {
         None
     };
-    if fingerprint(&options.export)? != hash {
-        return Err(
-            "training export changed during evaluation; checkpoint was not published".into(),
-        );
-    }
+    check_export_unchanged(&options.export, &hash)?;
     if let Some(output) = &options.output {
-        eprintln!(
-            "{}",
-            serde_json::json!({"phase":"saving_training_checkpoint","step":model.step})
-        );
-        model.save(output)?;
-        eprintln!(
-            "{}",
-            serde_json::json!({"phase":"training_checkpoint_saved","step":model.step})
-        );
+        save_checkpoint(&model, output)?;
     }
     println!(
         "{}",

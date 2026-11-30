@@ -33,6 +33,16 @@ actual JSON loss/gradient norm, sample/trajectory identity, effective target wei
 and chunk count; the final event identifies the published checkpoint. Per-update
 loss is measured before that update.
 
+Add `--checkpoint-every N` to either Remix trainer to save after every Nth
+completed optimizer update, using the total step count across resumes. For
+example, a run with `--output checkpoints/remix-80 --steps 80 --checkpoint-every 20`
+also publishes `remix-80.step-20`, `remix-80.step-40` and `remix-80.step-60` in
+the same directory. The final checkpoint is `remix-80`. Each intermediate
+checkpoint emits an `intermediate_checkpoint_saved` event and can be passed to
+`--resume` with a new output path. The trainer keeps each published checkpoint,
+so choose the interval based on how much disk space and replay time you want to
+spend. A process interruption leaves completed checkpoints available for recovery.
+
 The actual tokenizer JSON is loaded natively, with no padding/truncation, to derive
 its normalized fingerprint and dedicated controls. No identity is guessed from
 observed token IDs or a matching vocabulary size. The demo initializes random
@@ -148,8 +158,8 @@ weight-file hash, conversion version/seed, dataset file hash and completed-sampl
 cursor. Restore validates all versions, bounds, shapes and checksums before use.
 The existing temporary-directory and synced publication mechanism is reused;
 existing destinations are never overwritten. CLI interruption before final save
-discards unsaved progress; previous checkpoint directories remain valid. There is
-no persistent job scheduler, periodic checkpointing or Ctrl-C resume claim.
+discards updates after the last published checkpoint. The CLI has no persistent
+job scheduler or signal-triggered checkpointing.
 
 ## Opt-in verification and limits
 
