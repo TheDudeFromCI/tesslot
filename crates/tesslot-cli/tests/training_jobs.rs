@@ -18,7 +18,13 @@ struct Server {
 impl Server {
     fn start(root: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tesslot"))
-            .args(["--config", "server.json", "serve", "--training-catalog", "catalog.json"])
+            .args([
+                "--config",
+                "server.json",
+                "serve",
+                "--training-catalog",
+                "catalog.json",
+            ])
             .current_dir(root)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -37,9 +43,16 @@ impl Server {
     }
 
     fn request(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let mut connection = TcpStream::connect_timeout(&self.address, Duration::from_secs(5)).unwrap();
-        connection.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let body = if method == "POST" { body.to_string() } else { String::new() };
+        let mut connection =
+            TcpStream::connect_timeout(&self.address, Duration::from_secs(5)).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let body = if method == "POST" {
+            body.to_string()
+        } else {
+            String::new()
+        };
         write!(
             connection,
             "{method} /api/window-v1/{path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -97,13 +110,29 @@ fn prepare(root: &Path) {
     for file in ["config.json", "model.safetensors"] {
         fs::copy(fixtures.join("tiny-qwen").join(file), source.join(file)).unwrap();
     }
-    fs::copy(fixtures.join("demo-tokenizer.json"), source.join("tokenizer.json")).unwrap();
+    fs::copy(
+        fixtures.join("demo-tokenizer.json"),
+        source.join("tokenizer.json"),
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tesslot"))
         .current_dir(root)
-        .args(["convert-pretrained", "--input", "base", "--output", "converted", "--windows", "24"])
+        .args([
+            "convert-pretrained",
+            "--input",
+            "base",
+            "--output",
+            "converted",
+            "--windows",
+            "24",
+        ])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let files = [
         ("server.json", json!({"bind":"127.0.0.1:0"})),
         (
@@ -120,9 +149,14 @@ fn prepare(root: &Path) {
                 "runtimes": {"alternate":"runtime.json"}
             }),
         ),
-        ("runtime.json", serde_json::to_value(
-            tesslot_tensor::qwen::runtime::Plan::cpu(1, 16 * 1024 * 1024)
-        ).unwrap()),
+        (
+            "runtime.json",
+            serde_json::to_value(tesslot_tensor::qwen::runtime::Plan::cpu(
+                1,
+                16 * 1024 * 1024,
+            ))
+            .unwrap(),
+        ),
     ];
     for (name, content) in files {
         fs::write(root.join(name), content.to_string()).unwrap();
@@ -174,21 +208,34 @@ fn managed_remix_jobs_pause_resume_stop_and_recover_after_process_kill() {
 
     let mut server = Server::start(root);
     assert_eq!(server.job(id), paused);
-    let resumed = server.post(&format!("{path}/resume"), json!({"runtime_id":"alternate"}), 202);
+    let resumed = server.post(
+        &format!("{path}/resume"),
+        json!({"runtime_id":"alternate"}),
+        202,
+    );
     assert_eq!(resumed["runtime_id"], "alternate");
     let paused_at = paused["checkpoint_step"].as_u64().unwrap();
-    server.wait(id, |job| job["checkpoint_step"].as_u64().is_some_and(|step| step > paused_at));
+    server.wait(id, |job| {
+        job["checkpoint_step"]
+            .as_u64()
+            .is_some_and(|step| step > paused_at)
+    });
     server.kill();
 
     let server = Server::start(root);
     let interrupted = server.job(id);
     assert_eq!(interrupted["status"], "interrupted");
     assert_eq!(interrupted["runtime_id"], "alternate");
-    assert_eq!(interrupted["progress"]["step"], interrupted["checkpoint_step"]);
+    assert_eq!(
+        interrupted["progress"]["step"],
+        interrupted["checkpoint_step"]
+    );
     let recovered_step = interrupted["checkpoint_step"].as_u64().unwrap();
     let resumed = server.post(&format!("{path}/resume"), json!({"runtime_id":"cpu"}), 202);
     assert_eq!(resumed["progress"]["step"], recovered_step);
-    server.wait(id, |job| job["progress"]["step"].as_u64().unwrap() > recovered_step);
+    server.wait(id, |job| {
+        job["progress"]["step"].as_u64().unwrap() > recovered_step
+    });
     server.post(&format!("{path}/stop"), json!({}), 202);
     let stopped = server.wait(id, |job| job["status"] == "stopped");
     assert_eq!(stopped["progress"]["step"], stopped["checkpoint_step"]);
@@ -208,8 +255,14 @@ fn managed_remix_job_matches_foreground_training() {
     let id = job["id"].as_str().unwrap();
     let completed = server.wait(id, |job| job["status"] == "completed");
     assert_eq!(completed["checkpoint_step"], 4);
-    assert!(completed["progress"]["validation_loss"].as_f64().unwrap().is_finite());
-    let catalog: Value = serde_json::from_slice(&fs::read(root.join("catalog.json")).unwrap()).unwrap();
+    assert!(
+        completed["progress"]["validation_loss"]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
+    let catalog: Value =
+        serde_json::from_slice(&fs::read(root.join("catalog.json")).unwrap()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tesslot"))
         .current_dir(root)
         .arg("train-remix-local")
@@ -217,16 +270,25 @@ fn managed_remix_job_matches_foreground_training() {
         .args([
             "--validation-export",
             catalog["datasets"]["pilot"]["validation"].as_str().unwrap(),
-            "--pretrained", "converted",
-            "--tokenizer-file", "converted/tokenizer.json",
-            "--optimizer", "sgd",
+            "--pretrained",
+            "converted",
+            "--tokenizer-file",
+            "converted/tokenizer.json",
+            "--optimizer",
+            "sgd",
             "--recompute",
-            "--steps", "4",
-            "--output", "reference",
+            "--steps",
+            "4",
+            "--output",
+            "reference",
         ])
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     for file in ["manifest.json", "model.safetensors"] {
         assert_eq!(
             fs::read(current_checkpoint(root, id).join(file)).unwrap(),

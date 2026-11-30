@@ -289,7 +289,16 @@ async fn status(State(state): State<Arc<AppState>>) -> Json<SystemStatus> {
         status: "ready".into(),
         capabilities: tesslot_core::capabilities()
             .into_iter()
-            .map(|(key, value)| (key, if key == "training" && state.jobs.is_some() { "available" } else { value }))
+            .map(|(key, value)| {
+                (
+                    key,
+                    if key == "training" && state.jobs.is_some() {
+                        "available"
+                    } else {
+                        value
+                    },
+                )
+            })
             .chain(std::iter::once((
                 "tiny_qwen_experiment",
                 if state.tiny.is_some() {

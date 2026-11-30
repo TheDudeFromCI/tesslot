@@ -207,15 +207,19 @@ pub fn run(options: Options, local: Option<LocalInput>, observer: &mut dyn Obser
         }
         model
     } else if let Some(input) = &local {
-        let path = input.pretrained.as_ref().ok_or("missing pretrained model")?;
+        let path = input
+            .pretrained
+            .as_ref()
+            .ok_or("missing pretrained model")?;
         let config =
             tesslot_model::qwen::Config::from_json(&std::fs::read(path.join("config.json"))?)
                 .map_err(std::io::Error::other)?;
         let plan = match &input.runtime {
             Some(p) => serde_json::from_slice(&std::fs::read(p)?)?,
-            None => {
-                tesslot_tensor::qwen::runtime::Plan::cpu(config.num_hidden_layers, input.max_bytes as u64)
-            }
+            None => tesslot_tensor::qwen::runtime::Plan::cpu(
+                config.num_hidden_layers,
+                input.max_bytes as u64,
+            ),
         };
         Model::from_pretrained(path, true, plan, input.max_bytes)?
     } else {
@@ -325,7 +329,14 @@ pub fn run(options: Options, local: Option<LocalInput>, observer: &mut dyn Obser
         if count == 0 || fingerprint(path)? != hash {
             return Err("validation export is empty or changed".into());
         }
-        evaluate(&model, path, identity.clone(), "before_training", &hash, observer)?;
+        evaluate(
+            &model,
+            path,
+            identity.clone(),
+            "before_training",
+            &hash,
+            observer,
+        )?;
         Some(hash)
     } else {
         None
@@ -390,7 +401,14 @@ pub fn run(options: Options, local: Option<LocalInput>, observer: &mut dyn Obser
         if fingerprint(path)? != *hash {
             return Err("validation export changed during training".into());
         }
-        evaluate(&model, path, identity.clone(), "after_training", hash, observer)?;
+        evaluate(
+            &model,
+            path,
+            identity.clone(),
+            "after_training",
+            hash,
+            observer,
+        )?;
         if fingerprint(path)? != *hash {
             return Err("validation export changed during evaluation".into());
         }

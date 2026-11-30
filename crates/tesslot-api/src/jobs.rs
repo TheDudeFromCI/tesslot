@@ -197,20 +197,31 @@ fn write_job(path: &Path, job: &Job) -> io::Result<()> {
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl Service {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         let path = path.canonicalize()?;
-        let parent = path.parent().ok_or_else(|| io::Error::other("catalog has no parent"))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("catalog has no parent"))?;
         let mut catalog: Catalog = read_json(&path)?;
         if catalog.datasets.is_empty()
             || catalog.models.is_empty()
             || catalog.runtimes.contains_key("cpu")
-            || catalog.datasets.keys().chain(catalog.models.keys()).chain(catalog.runtimes.keys()).any(|id| !valid_id(id))
+            || catalog
+                .datasets
+                .keys()
+                .chain(catalog.models.keys())
+                .chain(catalog.runtimes.keys())
+                .any(|id| !valid_id(id))
         {
-            return Err(io::Error::other("catalog needs datasets, models and valid IDs; cpu is reserved"));
+            return Err(io::Error::other(
+                "catalog needs datasets, models and valid IDs; cpu is reserved",
+            ));
         }
         for dataset in catalog.datasets.values_mut() {
             dataset.export = parent.join(&dataset.export).canonicalize()?;
@@ -251,7 +262,10 @@ impl Service {
             if job.version != 1
                 || !(1..=MAX_STEPS).contains(&job.request.steps)
                 || job.request.checkpoint_every == 0
-                || job.checkpoint.as_ref().is_some_and(|c| c.slot > 1 || c.progress.step > job.request.steps as u64)
+                || job
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|c| c.slot > 1 || c.progress.step > job.request.steps as u64)
             {
                 return Err(io::Error::other("invalid training job record"));
             }
@@ -268,14 +282,19 @@ impl Service {
         Ok(Self {
             catalog,
             root,
-            inner: Mutex::new(Inner { jobs, ..Inner::default() }),
+            inner: Mutex::new(Inner {
+                jobs,
+                ..Inner::default()
+            }),
             idle: Condvar::new(),
             _lock: lock,
         })
     }
 
     fn state(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn persist(&self, state: &mut Inner, id: &str, job: Job) -> io::Result<()> {
@@ -287,24 +306,49 @@ impl Service {
     fn runtime(&self, id: Option<&str>) -> Result<Option<PathBuf>, Failure> {
         match id {
             None | Some("cpu") => Ok(None),
-            Some(id) => self.catalog.runtimes.get(id).cloned().map(Some).ok_or(Failure::Invalid),
+            Some(id) => self
+                .catalog
+                .runtimes
+                .get(id)
+                .cloned()
+                .map(Some)
+                .ok_or(Failure::Invalid),
         }
     }
 
     fn start(self: &Arc<Self>, request: CreateTrainingJob) -> Result<serde_json::Value, Failure> {
         if !(1..=MAX_STEPS).contains(&request.steps)
             || !(1..=MAX_STEPS).contains(&request.checkpoint_every)
-            || request.learning_rate.is_some_and(|rate| !rate.is_finite() || rate <= 0.0)
+            || request
+                .learning_rate
+                .is_some_and(|rate| !rate.is_finite() || rate <= 0.0)
         {
             return Err(Failure::Invalid);
         }
-        let dataset = self.catalog.datasets.get(&request.dataset_id).cloned().ok_or(Failure::Invalid)?;
-        let model = self.catalog.models.get(&request.model_id).cloned().ok_or(Failure::Invalid)?;
+        let dataset = self
+            .catalog
+            .datasets
+            .get(&request.dataset_id)
+            .cloned()
+            .ok_or(Failure::Invalid)?;
+        let model = self
+            .catalog
+            .models
+            .get(&request.model_id)
+            .cloned()
+            .ok_or(Failure::Invalid)?;
         let runtime = self.runtime(request.runtime_id.as_deref())?;
         let mut state = self.state();
         Self::admit(&state)?;
-        let directory = tempfile::Builder::new().prefix("job-").tempdir_in(&self.root)?;
-        let id = directory.path().file_name().ok_or_else(|| io::Error::other("missing job ID"))?.to_string_lossy().into_owned();
+        let directory = tempfile::Builder::new()
+            .prefix("job-")
+            .tempdir_in(&self.root)?;
+        let id = directory
+            .path()
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing job ID"))?
+            .to_string_lossy()
+            .into_owned();
         let job = Job {
             version: 1,
             request,
@@ -344,21 +388,30 @@ impl Service {
         self.launch(state, id, job)
     }
 
-    fn launch(self: &Arc<Self>, mut state: MutexGuard<'_, Inner>, id: &str, job: Job) -> Result<serde_json::Value, Failure> {
+    fn launch(
+        self: &Arc<Self>,
+        mut state: MutexGuard<'_, Inner>,
+        id: &str,
+        job: Job,
+    ) -> Result<serde_json::Value, Failure> {
         let result = job.view(id, None);
         state.live = Some(job.saved_progress());
         state.worker = true;
         let service = self.clone();
         let worker_id = id.to_string();
-        let launched = std::thread::Builder::new().name(worker_id.clone()).spawn(move || {
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.run(&worker_id, job)));
-            let error = match run {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(_) => Some("training worker panicked".into()),
-            };
-            service.worker_exited(&worker_id, error);
-        });
+        let launched = std::thread::Builder::new()
+            .name(worker_id.clone())
+            .spawn(move || {
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    service.run(&worker_id, job)
+                }));
+                let error = match run {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some("training worker panicked".into()),
+                };
+                service.worker_exited(&worker_id, error);
+            });
         if let Err(error) = launched {
             drop(state);
             self.worker_exited(id, Some(error.to_string()));
@@ -369,7 +422,10 @@ impl Service {
 
     fn run(self: &Arc<Self>, id: &str, job: Job) -> remix::Result<()> {
         let progress = job.saved_progress();
-        let resume = job.checkpoint.as_ref().map(|c| self.checkpoint_path(id, c.slot));
+        let resume = job
+            .checkpoint
+            .as_ref()
+            .map(|c| self.checkpoint_path(id, c.slot));
         let local = LocalInput {
             pretrained: Some(job.model.directory.clone()),
             runtime: job.runtime,
@@ -390,12 +446,16 @@ impl Service {
             learning_rate: job.request.learning_rate,
             single_target: false,
         };
-        remix::run(options, Some(local), &mut Worker {
-            service: self,
-            id,
-            progress,
-            started: false,
-        })
+        remix::run(
+            options,
+            Some(local),
+            &mut Worker {
+                service: self,
+                id,
+                progress,
+                started: false,
+            },
+        )
     }
 
     fn checkpoint_path(&self, id: &str, slot: u8) -> PathBuf {
@@ -407,7 +467,12 @@ impl Service {
         if let Some(mut job) = state.jobs.get(id).cloned()
             && job.status.active()
         {
-            eprintln!("Training job {id}: {}", failure.as_deref().unwrap_or("worker exited before committing its state"));
+            eprintln!(
+                "Training job {id}: {}",
+                failure
+                    .as_deref()
+                    .unwrap_or("worker exited before committing its state")
+            );
             job.status = Status::Failed;
             if let Err(error) = self.persist(&mut state, id, job.clone()) {
                 eprintln!("Training job {id}: could not persist failure: {error}");
@@ -435,7 +500,11 @@ impl Service {
     pub(super) fn shutdown(&self) {
         let mut state = self.state();
         state.shutting_down = true;
-        if let Some((id, job)) = state.jobs.iter().find(|(_, job)| job.status == Status::Running) {
+        if let Some((id, job)) = state
+            .jobs
+            .iter()
+            .find(|(_, job)| job.status == Status::Running)
+        {
             let (id, mut job) = (id.clone(), job.clone());
             job.status = Status::Pausing;
             if let Err(error) = self.persist(&mut state, &id, job) {
@@ -443,7 +512,10 @@ impl Service {
             }
         }
         while state.worker {
-            state = self.idle.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -459,7 +531,9 @@ impl Observer for Worker<'_> {
     fn event(&mut self, event: serde_json::Value) {
         match event["event"].as_str() {
             Some("optimizer_updated") => {
-                self.progress.step = event["metrics"]["step"].as_u64().expect("native update step");
+                self.progress.step = event["metrics"]["step"]
+                    .as_u64()
+                    .expect("native update step");
                 self.progress.loss = event["metrics"]["loss"].as_f64();
                 self.progress.gradient_norm = event["metrics"]["gradient_norm"].as_f64();
             }
@@ -469,7 +543,12 @@ impl Observer for Worker<'_> {
         self.service.state().live = Some(self.progress.clone());
     }
 
-    fn boundary(&mut self, step: u64, finished: bool, save: &dyn Fn(&Path) -> remix::Result<()>) -> remix::Result<bool> {
+    fn boundary(
+        &mut self,
+        step: u64,
+        finished: bool,
+        save: &dyn Fn(&Path) -> remix::Result<()>,
+    ) -> remix::Result<bool> {
         if !self.started {
             if step != self.progress.step {
                 return Err("checkpoint step differs from job record".into());
@@ -482,7 +561,9 @@ impl Observer for Worker<'_> {
         let mut terminal = boundary_status(job.status, finished, state.shutting_down);
         let interval = job.request.checkpoint_every as u64;
         let previous_slot = job.checkpoint.as_ref().map(|c| c.slot);
-        if terminal.is_none() && (step == 0 || !step.is_multiple_of(interval) || job.saved_progress().step == step) {
+        if terminal.is_none()
+            && (step == 0 || !step.is_multiple_of(interval) || job.saved_progress().step == step)
+        {
             return Ok(true);
         }
         let next_slot = previous_slot.map_or(0, |slot| 1 - slot);
@@ -494,7 +575,10 @@ impl Observer for Worker<'_> {
         let mut job = state.jobs[self.id].clone();
         terminal = boundary_status(job.status, finished, state.shutting_down);
         self.progress.step = step;
-        job.checkpoint = Some(Checkpoint { slot: next_slot, progress: self.progress.clone() });
+        job.checkpoint = Some(Checkpoint {
+            slot: next_slot,
+            progress: self.progress.clone(),
+        });
         if let Some(status) = terminal {
             job.status = status;
         }
@@ -503,7 +587,10 @@ impl Observer for Worker<'_> {
         if let Some(slot) = previous_slot
             && let Err(error) = remove_checkpoint(&service.checkpoint_path(self.id, slot))
         {
-            eprintln!("Training job {}: old checkpoint cleanup failed: {error}", self.id);
+            eprintln!(
+                "Training job {}: old checkpoint cleanup failed: {error}",
+                self.id
+            );
         }
         Ok(terminal.is_none())
     }
@@ -545,10 +632,26 @@ impl From<io::Error> for Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
-            Self::Conflict => error(StatusCode::CONFLICT, "job_conflict", "A worker is busy or the action is invalid in this job state."),
-            Self::Missing => error(StatusCode::NOT_FOUND, "job_not_found", "Unknown training job."),
-            Self::Invalid => error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_job", "Check the registered dataset, model, runtime and training options."),
-            Self::Storage => error(StatusCode::INTERNAL_SERVER_ERROR, "job_storage", "Could not persist training job state. See the server log."),
+            Self::Conflict => error(
+                StatusCode::CONFLICT,
+                "job_conflict",
+                "A worker is busy or the action is invalid in this job state.",
+            ),
+            Self::Missing => error(
+                StatusCode::NOT_FOUND,
+                "job_not_found",
+                "Unknown training job.",
+            ),
+            Self::Invalid => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_job",
+                "Check the registered dataset, model, runtime and training options.",
+            ),
+            Self::Storage => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "job_storage",
+                "Could not persist training job state. See the server log.",
+            ),
         }
     }
 }
@@ -571,7 +674,9 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 }
 
 async fn datasets(State(state): State<Arc<AppState>>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
     Json(serde_json::json!({
         "datasets": service.catalog.datasets.keys().collect::<Vec<_>>(),
         "models": service.catalog.models.keys().collect::<Vec<_>>(),
@@ -580,19 +685,36 @@ async fn datasets(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn list(State(state): State<Arc<AppState>>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
     let state = service.state();
-    let jobs = state.jobs.iter().map(|(id, job)| job.view(id, state.live.as_ref().filter(|_| job.status.active()))).collect::<Vec<_>>();
+    let jobs = state
+        .jobs
+        .iter()
+        .map(|(id, job)| job.view(id, state.live.as_ref().filter(|_| job.status.active())))
+        .collect::<Vec<_>>();
     Json(serde_json::json!({"jobs":jobs})).into_response()
 }
 
 async fn detail(State(state): State<Arc<AppState>>, RoutePath(id): RoutePath<String>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
     let state = service.state();
-    respond(state.jobs.get(&id).map(|job| job.view(&id, state.live.as_ref().filter(|_| job.status.active()))).ok_or(Failure::Missing), StatusCode::OK)
+    respond(
+        state
+            .jobs
+            .get(&id)
+            .map(|job| job.view(&id, state.live.as_ref().filter(|_| job.status.active())))
+            .ok_or(Failure::Missing),
+        StatusCode::OK,
+    )
 }
 
-async fn mutate(action: impl FnOnce() -> Result<serde_json::Value, Failure> + Send + 'static) -> Response {
+async fn mutate(
+    action: impl FnOnce() -> Result<serde_json::Value, Failure> + Send + 'static,
+) -> Response {
     match tokio::task::spawn_blocking(action).await {
         Ok(result) => respond(result, StatusCode::ACCEPTED),
         Err(error) => {
@@ -602,28 +724,53 @@ async fn mutate(action: impl FnOnce() -> Result<serde_json::Value, Failure> + Se
     }
 }
 
-async fn create(State(state): State<Arc<AppState>>, request: Result<Json<CreateTrainingJob>, JsonRejection>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
-    let Ok(Json(request)) = request else { return Failure::Invalid.into_response() };
+async fn create(
+    State(state): State<Arc<AppState>>,
+    request: Result<Json<CreateTrainingJob>, JsonRejection>,
+) -> Response {
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
+    let Ok(Json(request)) = request else {
+        return Failure::Invalid.into_response();
+    };
     let service = service.clone();
     mutate(move || service.start(request)).await
 }
 
-async fn resume(State(state): State<Arc<AppState>>, RoutePath(id): RoutePath<String>, request: Result<Option<Json<Resume>>, JsonRejection>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
-    let Ok(request) = request else { return Failure::Invalid.into_response() };
+async fn resume(
+    State(state): State<Arc<AppState>>,
+    RoutePath(id): RoutePath<String>,
+    request: Result<Option<Json<Resume>>, JsonRejection>,
+) -> Response {
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
+    let Ok(request) = request else {
+        return Failure::Invalid.into_response();
+    };
     let service = service.clone();
-    mutate(move || service.resume(&id, request.map(|Json(request)| request).unwrap_or_default())).await
+    mutate(move || {
+        service.resume(
+            &id,
+            request.map(|Json(request)| request).unwrap_or_default(),
+        )
+    })
+    .await
 }
 
 async fn pause(State(state): State<Arc<AppState>>, RoutePath(id): RoutePath<String>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
     let service = service.clone();
     mutate(move || service.control(&id, false)).await
 }
 
 async fn stop(State(state): State<Arc<AppState>>, RoutePath(id): RoutePath<String>) -> Response {
-    let Some(service) = &state.jobs else { return unimplemented().await };
+    let Some(service) = &state.jobs else {
+        return unimplemented().await;
+    };
     let service = service.clone();
     mutate(move || service.control(&id, true)).await
 }
