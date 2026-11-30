@@ -114,6 +114,53 @@ mod finiteness {
             before
         );
     }
+    #[test]
+    fn late_sgd_candidate_failure_leaves_all_original_parameters_in_place() {
+        let mut model = Model::demo(true).unwrap();
+        model.learning_rate = f32::MAX;
+        let bad = "model.norm.weight";
+        let parameter = &model.parameters[bad];
+        let shape = parameter.dims();
+        model.parameters.insert(
+            bad.into(),
+            T::full(shape, f32::MAX, (&model.device, DType::F32)).require_grad(),
+        );
+        let digest = |model: &Model| {
+            model
+                .parameters
+                .values()
+                .map(|p| p.clone().into_data().try_to_vec::<f32>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = digest(&model);
+        let mut gradients: BTreeMap<_, _> = model
+            .parameters
+            .iter()
+            .map(|(name, parameter)| (name.clone(), parameter.clone().zeros_like().detach()))
+            .collect();
+        let first = "model.embed_tokens.weight";
+        gradients.insert(
+            first.into(),
+            gradients[first].clone().slice_assign(
+                [0..1, 0..1],
+                T::from_data([[0.5]], (&model.device, DType::F32)),
+            ),
+        );
+        gradients.insert(
+            bad.into(),
+            gradients[bad].clone().slice_assign(
+                [0..1, 0..1],
+                T::from_data([[-1.0]], (&model.device, DType::F32)),
+            ),
+        );
+        let error = model.apply_gradients(1.0, gradients).unwrap_err();
+        assert!(
+            error.contains("nonfinite updated parameter model.norm.weight"),
+            "{error}"
+        );
+        assert_eq!(digest(&model), before);
+        assert_eq!(model.step, 0);
+    }
     #[cfg(feature = "cuda")]
     #[test]
     #[ignore = "requires a visible NVIDIA GPU; scripts/test-cuda.sh performs hardware discovery"]

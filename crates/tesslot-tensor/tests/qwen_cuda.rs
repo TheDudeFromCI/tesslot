@@ -1,6 +1,7 @@
 //! Opt-in model-level hardware qualification. No NVIDIA hardware is required by ordinary CI.
 #![cfg(feature = "cuda")]
-use std::io::Cursor;
+use burn_tensor::{DType, Device, Tensor};
+use std::{fs::File, io::Cursor, path::Path, time::Instant};
 use tesslot_dataset::{Limits, Reader, Sample, TokenizerIdentity};
 use tesslot_tensor::qwen::{
     Model,
@@ -68,6 +69,41 @@ fn compare(a: &[f32], b: &[f32], tolerance: f32) {
         );
     }
 }
+fn checkpoint_tensors(path: &Path) -> tesslot_artifacts::Tensors {
+    let mut file = File::open(path).unwrap();
+    let expected: std::collections::BTreeMap<_, _> = tesslot_artifacts::inspect(&mut file)
+        .unwrap()
+        .tensors
+        .into_iter()
+        .map(|(name, tensor)| (name, tensor.shape))
+        .collect();
+    tesslot_artifacts::import(
+        &mut file,
+        &tesslot_artifacts::Mapping {
+            sources: expected
+                .keys()
+                .map(|name| (name.clone(), name.clone()))
+                .collect(),
+            expected,
+            initialize: Default::default(),
+        },
+        &Default::default(),
+        2 * 1024 * 1024,
+    )
+    .unwrap()
+}
+
+fn compare_checkpoint_tensors(a: &Path, b: &Path, tolerance: f32) {
+    for file in ["model.safetensors", "optimizer.safetensors"] {
+        let a = checkpoint_tensors(&a.join(file));
+        let b = checkpoint_tensors(&b.join(file));
+        assert!(a.keys().eq(b.keys()));
+        for (name, (shape, values)) in a {
+            assert_eq!(shape, b[&name].0, "{name}");
+            compare(&b[&name].1, &values, tolerance);
+        }
+    }
+}
 fn run(precision: Precision, dual: bool) {
     let required = if dual { 2 } else { 1 };
     if devices() < required {
@@ -90,6 +126,7 @@ fn run(precision: Precision, dual: bool) {
         ],
         precision,
         parameter_budget_bytes: 256 * 1024,
+        device_budgets: None,
     };
     gpu.configure_runtime(plan.clone()).unwrap();
     let tol = match precision {
@@ -115,6 +152,13 @@ fn run(precision: Precision, dual: bool) {
     for (name, gradient) in &a {
         compare(&b[name], gradient, tol);
     }
+    if dual {
+        let (_, replayed) = gpu.recomputed_remix_gradients(&s).unwrap();
+        assert!(replayed.keys().eq(b.keys()));
+        for (name, gradient) in &b {
+            compare(&replayed[name], gradient, tol);
+        }
+    }
     assert!(
         b["model.layers.0.self_attn.v_proj.weight"]
             .iter()
@@ -135,7 +179,7 @@ fn run(precision: Precision, dual: bool) {
     let path = temp.path().join("gpu");
     gpu.save(&path).unwrap();
     let mut resume = Model::restore(&path, true).unwrap();
-    resume.configure_runtime(plan).unwrap();
+    resume.configure_runtime(plan.clone()).unwrap();
     cpu.train_remix_step(&s).unwrap();
     gpu.train_remix_step(&s).unwrap();
     resume.train_remix_step(&s).unwrap();
@@ -151,6 +195,38 @@ fn run(precision: Precision, dual: bool) {
     };
     compare(&logits(&gpu), &logits(&cpu), tol);
     compare(&logits(&resume), &logits(&gpu), 1e-5);
+    if dual {
+        let other = Target::Cuda { index: 1 };
+        let mut changed = Model::restore(&path, true).unwrap();
+        changed
+            .configure_runtime(Plan {
+                root: other.clone(),
+                layers: vec![other.clone(), other, Target::Cuda { index: 0 }],
+                ..plan.clone()
+            })
+            .unwrap();
+        let moved = temp.path().join("moved");
+        changed.save(&moved).unwrap();
+        compare_checkpoint_tensors(&path, &moved, 0.0);
+        changed.train_remix_step(&s).unwrap();
+        let mut replay = Model::restore(&path, true).unwrap();
+        replay.configure_runtime(plan).unwrap();
+        replay.train_remix_recomputed(&s).unwrap();
+        let uninterrupted = temp.path().join("uninterrupted");
+        gpu.save(&uninterrupted).unwrap();
+        for (name, model) in [("changed", &changed), ("replayed", &replay)] {
+            compare(&logits(model), &logits(&gpu), tol);
+            assert_eq!(gpu.step, model.step);
+            assert_eq!(
+                gpu.remix_state().unwrap().completed_samples,
+                model.remix_state().unwrap().completed_samples
+            );
+            let saved = temp.path().join(name);
+            model.save(&saved).unwrap();
+            compare_checkpoint_tensors(&uninterrupted, &saved, tol);
+        }
+        eprintln!("PASS dual CUDA changed placement and recomputed AdamW weights/moments/cursor");
+    }
     eprintln!(
         "PASS model CUDA: precision={precision:?}, dual={dual}, full/cached/all-gradients/AdamW/checkpoint"
     );
@@ -198,4 +274,48 @@ fn qwen_dual_cuda_bf16() {
 #[ignore = "requires two NVIDIA GPUs supporting FP16; opt-in placement regression"]
 fn qwen_dual_cuda_f16() {
     run(Precision::F16, true)
+}
+
+#[test]
+#[ignore = "requires two NVIDIA GPUs; measures synchronized Burn copies in both directions"]
+fn qwen_cuda_transfer_measurement() {
+    if devices() < 2 {
+        eprintln!("SKIP CUDA transfer measurement: requires two visible NVIDIA GPUs");
+        return;
+    }
+    const COPIES: usize = 12;
+    for (source, destination) in [(0, 1), (1, 0)] {
+        let from = Device::cuda(source);
+        let to = Device::cuda(destination);
+        for elements in [4096usize, 4 * 1024 * 1024] {
+            let payload = Tensor::<1>::full([elements], 3.0, (&from, DType::F32));
+            from.sync().unwrap();
+            let warmup = payload.clone().to_device(&to);
+            to.sync().unwrap();
+            drop(warmup);
+            let mut last = None;
+            let now = Instant::now();
+            for _ in 0..COPIES {
+                last = Some(payload.clone().to_device(&to));
+                from.sync().unwrap();
+                to.sync().unwrap();
+            }
+            let elapsed = now.elapsed().as_secs_f64();
+            assert!(elapsed.is_finite() && elapsed > 0.0);
+            let bytes = elements * size_of::<f32>();
+            let copied = last.unwrap().into_data().try_to_vec::<f32>().unwrap();
+            assert_eq!(copied.len(), elements);
+            assert!(copied.iter().all(|&value| value == 3.0));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "event": "cuda_transfer_measured", "source_ordinal": source,
+                    "destination_ordinal": destination, "payload_bytes": bytes,
+                    "copies": COPIES, "seconds": elapsed,
+                    "effective_bytes_per_second": (bytes * COPIES) as f64 / elapsed
+                })
+            );
+        }
+    }
+    eprintln!("PASS CUDA transfer measurement: synchronized Burn to_device copies");
 }

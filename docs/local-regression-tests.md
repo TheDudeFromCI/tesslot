@@ -78,6 +78,39 @@ explicit native runtime plan that assigns each layer and the root deliberately.
 The native schema is described in [runtime.rs](../crates/tesslot-tensor/src/qwen/runtime.rs):
 `root`, one entry per layer in `layers`, `precision`, and
 `parameter_budget_bytes` (a weight-only bound per owner, separate from total state).
+An optional `device_budgets` array enables native admission for known memory
+requirements. Include one entry for every distinct target in `root` and `layers`.
+For example, a two-GPU plan can contain the following entry for ordinal zero
+and a second entry for ordinal one with its own numbers.
+
+```json
+{
+  "target": {"kind": "cuda", "index": 0},
+  "budget_bytes": 12884901888,
+  "reserve_bytes": 1073741824,
+  "workspace_bytes": 536870912
+}
+```
+
+`budget_bytes` is the memory available to the job before reserving headroom.
+`reserve_bytes` defaults to zero. `workspace_bytes` is an optional allowance
+for activations, kernel workspace, allocator overhead, transfer buffers and
+staging. Omit it when these costs are unknown. The runtime compares known bytes
+with the budget minus the reserve on each owner independently. Use current
+availability when setting the budget. This native check uses the values in the
+plan and does not sample or reserve physical memory.
+
+Inference checks FP32 weights. An autograd model load also budgets gradients
+and the largest SGD candidate tensor on each device. Multi-target SGD replay
+checks room for the extra gradient accumulator before replay. AdamW checks
+the current and candidate FP32 moments and candidate weights. Reduced matmul
+precision uses the same persistent FP32 storage.
+Fresh local training and managed jobs check before the first update. Resume
+with an explicit plan checks the saved optimizer's requirements before model
+state moves to the requested devices. The existing `persistent_state_estimate`
+event from `train-remix-local` includes the per-device breakdown. A passed
+check leaves workload-specific peak memory to hardware measurement.
+
 Devices unused by a profile are hidden; effective ordinals are remapped while
 preserving physical ownership. Requested and effective maps are both recorded.
 
@@ -124,6 +157,10 @@ additional to the known state categories. Per-device memory traces retain UUIDs
 and visible-ordinal mapping through the profile and command provenance.
 Known insufficient SGD state or dense host-import storage prevents that training
 profile from launching. This does not claim that inference alone cannot fit.
+
+Use `--compare-recompute` for matched attached and recomputed updates and
+`--feasibility-only` for one single-target SGD diagnostic without checkpoints.
+The [Milestone 4 procedure](milestone-4.md) explains both modes.
 
 This replaces the separate preparation, forward/backward smoke, minimal restart
 and readiness-sweep wrappers. No compatibility wrappers are retained. The native

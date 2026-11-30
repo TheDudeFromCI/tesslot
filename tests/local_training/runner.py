@@ -21,7 +21,8 @@ class LocalTrainingTests(unittest.TestCase):
             self.skipTest('opt in with python scripts/test-pretrained.py')
         self.report = self.session.report()
         if self.report.get('profile_status') in {'unsupported','insufficient_budget'}:
-            if self.report['profile_status']=='insufficient_budget' and getattr(self.session.config,'strict_capacity',False):
+            if self.report.get('feasibility_only') or (self.report['profile_status']=='insufficient_budget'
+                    and getattr(self.session.config,'strict_capacity',False)):
                 self.fail(self.report['profile_reason'])
             self.skipTest(self.report['profile_reason'])
 
@@ -31,6 +32,8 @@ class LocalTrainingTests(unittest.TestCase):
             self.assertIs(self.report['checks'].get(name), True, name)
 
     def test_capacity(self):
+        if self.report.get('feasibility_only'):
+            self.skipTest('single-target feasibility run')
         self.assertTrue(self.report['capacity'], 'capacity stages did not run')
         for name, stage in self.report['capacity'].items():
             with self.subTest(case=name):
@@ -49,6 +52,8 @@ class LocalTrainingTests(unittest.TestCase):
                 self.assertEqual(stage['status'], 'passed', stage.get('error', name))
 
     def test_pilot_held_out_and_restart(self):
+        if self.report.get('feasibility_only'):
+            self.skipTest('single-target feasibility run')
         self.assertTrue(self.report['pilot'], 'pilot did not run')
         for name, stage in self.report['pilot'].items():
             with self.subTest(case=name):
@@ -56,6 +61,8 @@ class LocalTrainingTests(unittest.TestCase):
         self.assertIs(self.report['checks'].get('pilot_restart_identical'), True)
 
     def test_adamw(self):
+        if self.report.get('feasibility_only'):
+            self.skipTest('single-target feasibility run')
         stage = self.report['adamw']
         if stage['status'] in {'insufficient_budget', 'unsupported_by_runtime'}:
             self.skipTest(stage.get('reason', stage.get('error', stage['status'])))
@@ -137,6 +144,9 @@ def main(argv=None):
     parser.add_argument('--fixtures-dir', type=Path, default=engine.ROOT/'fixtures/pretrained-sweep-24')
     parser.add_argument('--tesslot-bin', type=Path)
     parser.add_argument('--capacity-case', action='append')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--feasibility-only', action='store_true', help='Check one ephemeral single-target SGD update; skip the checkpoint pilot and capacity matrix')
+    mode.add_argument('--compare-recompute', action='store_true', help='Measure attached and recomputed updates on the largest selected case; also measure CUDA copies on a two-GPU profile')
     parser.add_argument('--strict-capacity', action='store_true', help='Require selected workloads and known state budgets to fit; use for a qualified regression baseline')
     parser.add_argument('--pilot-steps', type=int, default=12)
     parser.add_argument('--learning-rate', type=float, default=0.0001)
@@ -148,6 +158,8 @@ def main(argv=None):
     parser.add_argument('--failure-dir', type=Path, default=Path('test-failures'))
     parser.add_argument('--json', action='store_true', help='Print full machine-readable results to stdout; does not save success logs')
     args = parser.parse_args(argv)
+    if args.feasibility_only and args.capacity_case:
+        parser.error('feasibility-only uses the compiled single-target diagnostic fixture')
     if not 4 <= args.pilot_steps <= 64 or args.reserve_mib < 0 or args.host_reserve_mib < 0 or args.max_bytes <= 0 or args.timeout_seconds < 1:
         parser.error('invalid pilot steps, reserve, byte budget or timeout')
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:

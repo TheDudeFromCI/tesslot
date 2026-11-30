@@ -254,9 +254,12 @@ pub fn run(options: Options, local: Option<LocalInput>, observer: &mut dyn Obser
         model.configure_runtime(serde_json::from_slice(&std::fs::read(path)?)?)?;
     }
     if local.is_some() {
-        observer.event(
-            serde_json::json!({"event":"persistent_state_estimate","bytes":model.estimate(),"excludes":"activations, attention temporaries, allocator overhead and checkpoint serialization"})
-            );
+        observer.event(serde_json::json!({
+            "event": "persistent_state_estimate",
+            "bytes": model.estimate(),
+            "devices": model.estimate_by_device()?,
+            "excludes": "activation, recomputation, workspace, allocator, transfer and staging overhead beyond any supplied device allowance"
+        }));
     }
     let final_step = model
         .step

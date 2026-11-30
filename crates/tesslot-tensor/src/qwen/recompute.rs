@@ -221,13 +221,20 @@ impl Model {
             .map(|r| r.loss_weight)
             .sum::<f64>()
             .max(1.0);
-        let mut gradients = self
-            .parameters
-            .iter()
-            .map(|(n, p)| (n.clone(), p.clone().zeros_like().detach()))
-            .collect::<BTreeMap<_, _>>();
+        let mut gradients = BTreeMap::new();
         let mut total = 0.0;
         let mut targets = 0;
+        if self.plan.device_budgets.is_some()
+            && sample
+                .rows
+                .iter()
+                .filter(|r| r.loss_weight > 0.0)
+                .take(2)
+                .count()
+                > 1
+        {
+            self.check_remix_accumulator_budget()?;
+        }
         for target in sample.rows.iter().filter(|r| r.loss_weight > 0.0) {
             targets += 1;
             eprintln!(
@@ -244,15 +251,25 @@ impl Model {
                 "{}",
                 serde_json::json!({"phase":"target_prefix_backward","target_row":target.index,"target_number":targets})
             );
-            let gs = loss.backward();
+            let mut gs = loss.backward();
             for (name, p) in &self.parameters {
-                if let Some(g) = p.grad(&gs) {
-                    gradients.insert(name.clone(), gradients[name].clone() + g.detach());
+                if let Some(g) = p.grad_remove(&mut gs) {
+                    let g = g.detach();
+                    let accumulated = match gradients.remove(name) {
+                        Some(previous) => previous + g,
+                        None => g,
+                    };
+                    gradients.insert(name.clone(), accumulated);
                 }
             }
         }
         if targets == 0 {
             return Err("sample has no effective training targets".into());
+        }
+        for (name, parameter) in &self.parameters {
+            gradients
+                .entry(name.clone())
+                .or_insert_with(|| parameter.clone().zeros_like().detach());
         }
         Ok((total, gradients))
     }

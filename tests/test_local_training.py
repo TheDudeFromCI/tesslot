@@ -31,10 +31,15 @@ class Sweep(unittest.TestCase):
 
     def test_unused_gpu_is_hidden_without_changing_physical_layer_ownership(self):
         requested = dict(root=dict(kind='cuda',index=2),layers=[dict(kind='cuda',index=0),dict(kind='cuda',index=2)])
+        requested['device_budgets'] = [
+            dict(target=dict(kind='cuda', index=2), budget_bytes=128),
+            dict(target=dict(kind='cuda', index=0), budget_bytes=64),
+        ]
         plan, uuids, mapping = visible_plan(requested,['GPU-first','GPU-unused','GPU-third'])
         self.assertEqual(uuids,['GPU-first','GPU-third'])
         self.assertEqual(mapping,{0:0,2:1})
         self.assertEqual(plan['root']['index'],1)
+        self.assertEqual([b['target']['index'] for b in plan['device_budgets']], [1, 0])
         self.assertEqual(requested['root']['index'],2)
 
     def test_precision_gates_follow_profile_instead_of_assuming_hardware_features(self):
@@ -92,6 +97,14 @@ class Sweep(unittest.TestCase):
         self.assertEqual(admission['devices']['cuda:0']['available_after_reserve_bytes'],476*mib)
         self.assertGreater(admission['devices']['cuda:1']['available_after_reserve_bytes'], admission['devices']['cuda:1']['transactional_step_bytes'])
         self.assertTrue(layout_admission({'cpu':mib},observation,[],1024,1024)['admitted'])
+        single = layout_admission({'cuda:0':200*mib}, observation, ['GPU-small'], 1024, 1024,
+                                  'sgd', largest={'cuda:0':40*mib})
+        self.assertTrue(single['admitted'])
+        self.assertEqual(single['devices']['cuda:0']['transactional_step_bytes'], 440*mib)
+        replay = layout_admission({'cuda:0':200*mib}, observation, ['GPU-small'], 1024, 1024,
+                                  'sgd', largest={'cuda:0':40*mib}, multi_target=True)
+        self.assertTrue(replay['known_oversized'])
+        self.assertEqual(replay['devices']['cuda:0']['known_required_bytes'], 640*mib)
 
     def test_parameter_layout_keeps_tied_root_and_local_layers_with_their_owners(self):
         import struct
@@ -101,7 +114,7 @@ class Sweep(unittest.TestCase):
             data = json.dumps(header).encode()
             path.write_bytes(struct.pack('<Q',len(data))+data)
             plan = dict(root=dict(kind='cuda',index=0),layers=[dict(kind='cuda',index=0),dict(kind='cuda',index=1)])
-            self.assertEqual(parameter_layout(path,plan),{'cuda:0':512,'cuda:1':256})
+            self.assertEqual(parameter_layout(path,plan),({'cuda:0':512,'cuda:1':256},{'cuda:0':256,'cuda:1':256}))
 
     def test_multi_device_reserve_checks_each_physical_gpu(self):
         import subprocess
