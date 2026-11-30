@@ -76,3 +76,12 @@ hardware-specific limits without making them an implementation prerequisite.
 A post-milestone CUDA regression run is reserved for the operator before
 Milestone 4. Memory optimization, 1.7B feasibility and broader multi-device
 qualification remain subsequent work.
+
+## Milestone 4 implementation
+
+Native runtime plans can specify independent [per-device memory budgets](local-regression-tests.md#hardware-and-placement-profiles).
+Admission accounts for FP32 model and transactional optimizer state on the root
+and layer owners. Foreground and managed training use the same checks, including
+when resuming with a different runtime plan. Hardware qualification still needs
+measured free and peak memory, changed-placement numerical parity, activation
+recomputation savings, transfer measurements and a 1.7B feasibility run.

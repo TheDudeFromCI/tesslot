@@ -344,6 +344,7 @@ mod embedding_gather_tests {
                             layers: vec![target; model.config.num_hidden_layers],
                             precision: Precision::Tf32,
                             parameter_budget_bytes: 2 * 1024 * 1024,
+                            device_budgets: None,
                         })
                         .unwrap();
                 }

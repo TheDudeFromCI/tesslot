@@ -20,7 +20,8 @@ def visible_plan(plan, gpu_uuids):
     plan = copy.deepcopy(plan)
     used = sorted({t['index'] for t in [plan['root']]+plan['layers'] if t['kind']=='cuda'})
     mapping = {old:new for new,old in enumerate(used)}
-    for target in [plan['root']]+plan['layers']:
+    budget_targets = [entry['target'] for entry in plan.get('device_budgets') or []]
+    for target in [plan['root']]+plan['layers']+budget_targets:
         if target['kind']=='cuda':
             target['index'] = mapping[target['index']]
     return plan, [gpu_uuids[i] for i in used], mapping
@@ -44,6 +45,10 @@ def make_plan(config, args):
     if plan['precision'] not in {'f32', 'tf32', 'bf16', 'f16'}:
         raise ValueError('unsupported runtime precision')
     owners = {owner_key(t) for t in [plan['root']]+plan['layers']}
+    if plan.get('device_budgets') is not None:
+        budgets = plan['device_budgets']
+        if len(budgets) != len(owners) or {owner_key(b['target']) for b in budgets} != owners:
+            raise ValueError('device_budgets must contain exactly one entry per runtime owner')
     for owner in owners:
         if owner.startswith('cuda:') and int(owner.split(':')[1]) >= len(args.gpu_uuid or []):
             raise ValueError('runtime CUDA ordinal has no supplied physical GPU UUID')

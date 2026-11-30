@@ -205,6 +205,7 @@ impl Model {
         {
             return Err("configure AdamW with a valid learning rate for a corpus or Remix model before the first model update".into());
         }
+        self.runtime_estimate(&self.plan, true)?;
         self.adam = Some(Adam {
             config,
             updates: 0,

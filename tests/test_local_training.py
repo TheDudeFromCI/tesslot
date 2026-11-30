@@ -31,10 +31,15 @@ class Sweep(unittest.TestCase):
 
     def test_unused_gpu_is_hidden_without_changing_physical_layer_ownership(self):
         requested = dict(root=dict(kind='cuda',index=2),layers=[dict(kind='cuda',index=0),dict(kind='cuda',index=2)])
+        requested['device_budgets'] = [
+            dict(target=dict(kind='cuda', index=2), budget_bytes=128),
+            dict(target=dict(kind='cuda', index=0), budget_bytes=64),
+        ]
         plan, uuids, mapping = visible_plan(requested,['GPU-first','GPU-unused','GPU-third'])
         self.assertEqual(uuids,['GPU-first','GPU-third'])
         self.assertEqual(mapping,{0:0,2:1})
         self.assertEqual(plan['root']['index'],1)
+        self.assertEqual([b['target']['index'] for b in plan['device_budgets']], [1, 0])
         self.assertEqual(requested['root']['index'],2)
 
     def test_precision_gates_follow_profile_instead_of_assuming_hardware_features(self):

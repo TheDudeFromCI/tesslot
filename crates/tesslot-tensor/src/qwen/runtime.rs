@@ -3,6 +3,15 @@
 #[cfg(test)]
 mod capability_tests {
     use super::*;
+    fn budget(target: Target, budget_bytes: u64) -> DeviceBudget {
+        DeviceBudget {
+            target,
+            budget_bytes,
+            reserve_bytes: 8,
+            workspace_bytes: Some(4),
+        }
+    }
+
     #[test]
     fn mixed_cpu_cuda_offload_is_rejected_before_hardware_initialization() {
         let mut plan = Plan::cpu(2, 1024);
@@ -13,9 +22,83 @@ mod capability_tests {
                 .contains("mixed CPU/CUDA plans are unsupported")
         );
     }
+
+    #[test]
+    fn asymmetric_budgets_follow_layer_and_shared_parameter_owners() {
+        let first = Target::Cuda { index: 0 };
+        let second = Target::Cuda { index: 1 };
+        let mut plan = Plan {
+            root: second.clone(),
+            layers: vec![first.clone(), second.clone(), first.clone()],
+            precision: Precision::Bf16,
+            parameter_budget_bytes: 128,
+            device_budgets: Some(vec![
+                budget(second.clone(), 1000),
+                budget(first.clone(), 71),
+            ]),
+        };
+        let shapes = BTreeMap::from([
+            ("model.layers.0.weight".into(), vec![2]),
+            ("model.layers.1.weight".into(), vec![3]),
+            ("model.layers.2.weight".into(), vec![3]),
+            ("kidra.exchange.out.weight".into(), vec![4]),
+            ("model.embed_tokens.weight".into(), vec![5]),
+        ]);
+        plan.validate(3).unwrap();
+        let error = plan.admit(&shapes, true, false).unwrap_err();
+        assert!(error.contains("Cuda { index: 0 }"), "{error}");
+        assert!(
+            error.contains("64 known bytes required, 63 bytes available"),
+            "{error}"
+        );
+
+        plan.device_budgets.as_mut().unwrap()[1].budget_bytes = 72;
+        let estimate = plan.admit(&shapes, true, false).unwrap();
+        assert_eq!(estimate[0].target, first);
+        assert_eq!(estimate[0].state.weights, 20);
+        assert_eq!(estimate[0].known_required_bytes, 64);
+        assert_eq!(estimate[1].target, second);
+        assert_eq!(estimate[1].state.weights, 48);
+        assert_eq!(estimate[1].known_required_bytes, 148);
+        assert!(plan.admit(&shapes, true, true).is_err());
+        assert_eq!(
+            plan.admit(&shapes, false, false).unwrap()[0].known_required_bytes,
+            24
+        );
+    }
+
+    #[test]
+    fn device_budgets_require_exactly_one_valid_entry_per_owner() {
+        let mut plan = Plan::cpu(1, 1024);
+        for entries in [
+            vec![],
+            vec![budget(Target::Cpu, 20), budget(Target::Cpu, 20)],
+            vec![budget(Target::Cuda { index: 0 }, 20)],
+        ] {
+            plan.device_budgets = Some(entries);
+            assert!(plan.validate(1).unwrap_err().contains("exactly one entry"));
+        }
+        plan.device_budgets = Some(vec![budget(Target::Cpu, 4)]);
+        assert!(
+            plan.validate(1)
+                .unwrap_err()
+                .contains("invalid device budget or reserve")
+        );
+        plan.device_budgets = Some(vec![DeviceBudget {
+            workspace_bytes: Some(u64::MAX),
+            ..budget(Target::Cpu, 20)
+        }]);
+        plan.validate(1).unwrap();
+        assert!(
+            plan.admit(&BTreeMap::from([("p".into(), vec![1])]), true, false)
+                .unwrap_err()
+                .contains("overflow")
+        );
+    }
 }
 
 use super::*;
+use std::collections::BTreeSet;
 /// Physical execution target. No implicit CPU offload or unified GPU memory.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -56,6 +139,24 @@ pub struct Plan {
     /// Explicit parameter storage budget, per unique physical target.
     /// Excludes activations/gradients/moments; use `estimate` before training.
     pub parameter_budget_bytes: u64,
+    /// Optional independent memory caps. Supply one entry per owner when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_budgets: Option<Vec<DeviceBudget>>,
+}
+/// Operator-supplied memory allowance for one physical owner in the runtime plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceBudget {
+    /// Same visible ordinal or CPU target as in the layer map.
+    pub target: Target,
+    /// Device memory available to the job before subtracting its reserve.
+    pub budget_bytes: u64,
+    /// Headroom to leave unallocated on this owner.
+    #[serde(default)]
+    pub reserve_bytes: u64,
+    /// Extra allowance for activations, workspaces and staging, if supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_bytes: Option<u64>,
 }
 impl Plan {
     /// Single CPU owner and full precision.
@@ -65,38 +166,112 @@ impl Plan {
             layers: vec![Target::Cpu; layers],
             precision: Precision::F32,
             parameter_budget_bytes,
+            device_budgets: None,
         }
     }
-    pub(super) fn validate(&self, count: usize) -> Result<(), String> {
+    fn targets(&self) -> BTreeSet<&Target> {
+        std::iter::once(&self.root).chain(&self.layers).collect()
+    }
+    fn validate(&self, count: usize) -> Result<(), String> {
         if self.layers.len() != count || self.parameter_budget_bytes == 0 {
             return Err(
                 "placement requires exactly one target per layer and a nonzero budget".into(),
             );
         }
-        if std::iter::once(&self.root)
-            .chain(&self.layers)
-            .any(|t| matches!(t, Target::Cpu))
-            && std::iter::once(&self.root)
-                .chain(&self.layers)
-                .any(|t| matches!(t, Target::Cuda { .. }))
-        {
+        let targets = self.targets();
+        if targets.contains(&Target::Cpu) && targets.len() > 1 {
             return Err("mixed CPU/CUDA plans are unsupported: distributed backward requires one compute backend".into());
         }
-        for target in std::iter::once(&self.root)
-            .chain(&self.layers)
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            if self.precision != Precision::F32 && *target == Target::Cpu {
-                return Err("TF32/BF16/FP16 matmuls require CUDA; choose FP32 on CPU".into());
+        if self.precision != Precision::F32 && targets.contains(&Target::Cpu) {
+            return Err("TF32/BF16/FP16 matmuls require CUDA; choose FP32 on CPU".into());
+        }
+        if let Some(budgets) = &self.device_budgets {
+            let declared: BTreeSet<_> = budgets.iter().map(|budget| &budget.target).collect();
+            if declared != targets || declared.len() != budgets.len() {
+                return Err(
+                    "device_budgets must contain exactly one entry per runtime owner".into(),
+                );
             }
-            target.device(false)?;
+            for budget in budgets {
+                if budget.budget_bytes == 0 || budget.reserve_bytes > budget.budget_bytes {
+                    return Err(format!(
+                        "invalid device budget or reserve for {:?}",
+                        budget.target
+                    ));
+                }
+            }
         }
         Ok(())
     }
+    fn owner(&self, name: &str) -> &Target {
+        name.strip_prefix("model.layers.")
+            .and_then(|s| s.split('.').next())
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|l| self.layers.get(l))
+            .unwrap_or(&self.root)
+    }
+    fn admit(
+        &self,
+        shapes: &BTreeMap<String, Vec<usize>>,
+        training: bool,
+        adamw: bool,
+    ) -> Result<Vec<DeviceEstimate>, String> {
+        let mut weights: BTreeMap<_, u64> = self.targets().into_iter().map(|t| (t, 0)).collect();
+        for (name, shape) in shapes {
+            let bytes = shape
+                .iter()
+                .try_fold(4u64, |n, d| n.checked_mul(*d as u64))
+                .ok_or("weight size overflow")?;
+            let usage = weights
+                .get_mut(self.owner(name))
+                .expect("owner comes from plan");
+            *usage = usage.checked_add(bytes).ok_or("weight budget overflow")?;
+        }
+        let budgets: BTreeMap<_, _> = self
+            .device_budgets
+            .iter()
+            .flatten()
+            .map(|budget| (&budget.target, budget))
+            .collect();
+        let mut estimates = Vec::with_capacity(weights.len());
+        for (target, weights) in weights {
+            if weights > self.parameter_budget_bytes {
+                return Err(format!(
+                    "per-device FP32 parameter budget exceeded for {target:?}: {weights} bytes required, {} bytes allowed",
+                    self.parameter_budget_bytes
+                ));
+            }
+            let state = Estimate::for_weights(weights, training, adamw)?;
+            let budget = budgets.get(target).copied().cloned();
+            let workspace = budget.as_ref().and_then(|b| b.workspace_bytes).unwrap_or(0);
+            let known_required_bytes = [
+                state.gradients,
+                state.optimizer,
+                state.update_temporaries,
+                workspace,
+            ]
+            .into_iter()
+            .try_fold(weights, u64::checked_add)
+            .ok_or("device memory estimate overflow")?;
+            if let Some(budget) = &budget {
+                let allowed = budget.budget_bytes - budget.reserve_bytes;
+                if known_required_bytes > allowed {
+                    return Err(format!(
+                        "device memory budget exceeded for {target:?}: {known_required_bytes} known bytes required, {allowed} bytes available after reserve"
+                    ));
+                }
+            }
+            estimates.push(DeviceEstimate {
+                target: target.clone(),
+                state,
+                known_required_bytes,
+                budget,
+            });
+        }
+        Ok(estimates)
+    }
     fn devices(&self, training: bool) -> Result<BTreeMap<Target, Device>, String> {
-        std::iter::once(&self.root)
-            .chain(&self.layers)
-            .collect::<std::collections::BTreeSet<_>>()
+        self.targets()
             .into_iter()
             .map(|t| Ok((t.clone(), t.device(training)?)))
             .collect()
@@ -156,6 +331,39 @@ pub struct Estimate {
     /// Candidate weights and (for AdamW) two new moment arrays during transactional updates.
     pub update_temporaries: u64,
 }
+impl Estimate {
+    fn for_weights(weights: u64, training: bool, adamw: bool) -> Result<Self, String> {
+        let scaled = |copies| {
+            weights
+                .checked_mul(copies)
+                .ok_or("device memory estimate overflow")
+        };
+        Ok(Self {
+            weights,
+            gradients: scaled(u64::from(training))?,
+            optimizer: scaled(if adamw { 2 } else { 0 })?,
+            update_temporaries: scaled(if !training {
+                0
+            } else if adamw {
+                3
+            } else {
+                1
+            })?,
+        })
+    }
+}
+/// Known state and any supplied overhead allowance for an individual runtime owner.
+#[derive(Debug, Serialize)]
+pub struct DeviceEstimate {
+    /// Physical owner in the plan's visible-device namespace.
+    pub target: Target,
+    /// Estimated FP32 model and update state.
+    pub state: Estimate,
+    /// Sum of the state and supplied workspace allowance, excluding the reserve.
+    pub known_required_bytes: u64,
+    /// Operator-provided cap and allowances, if configured.
+    pub budget: Option<DeviceBudget>,
+}
 impl Model {
     /// Load already validated named tensors without tiny-demo dimensional caps.
     /// The caller supplies a memory budget and placement; no weights are downloaded.
@@ -168,11 +376,7 @@ impl Model {
     ) -> Result<Self, String> {
         config.validate()?;
         plan.validate(config.num_hidden_layers)?;
-        let expected = if windows.is_some() {
-            echo::shapes(&config, windows)?
-        } else {
-            tesslot_artifacts::qwen::source_shapes(&config).map_err(|e| e.to_string())?
-        };
+        let expected = echo::shapes(&config, windows)?;
         if weights.keys().ne(expected.keys())
             || weights.iter().any(|(n, (s, v))| {
                 *s != expected[n]
@@ -185,6 +389,7 @@ impl Model {
                     .into(),
             );
         }
+        plan.admit(&expected, training, false)?;
         let devices = plan.devices(training)?;
         let device = devices[&plan.root].clone();
         let mut model = Self {
@@ -202,14 +407,13 @@ impl Model {
             learning_rate: 0.2,
             plan: plan.clone(),
         };
-        model.check_budget(&expected, &plan)?;
         for (name, (shape, values)) in weights {
             let dims = if shape.len() == 1 {
                 [1, shape[0]]
             } else {
                 [shape[0], shape[1]]
             };
-            let owner = devices[model.owner(&name, &plan)].clone();
+            let owner = devices[plan.owner(&name)].clone();
             let p = T::from_data(TensorData::new(values, dims), (&owner, DType::F32));
             model
                 .parameters
@@ -217,43 +421,16 @@ impl Model {
         }
         Ok(model)
     }
-    fn owner<'a>(&self, name: &str, plan: &'a Plan) -> &'a Target {
-        name.strip_prefix("model.layers.")
-            .and_then(|s| s.split('.').next())
-            .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|l| plan.layers.get(l))
-            .unwrap_or(&plan.root)
-    }
-    fn check_budget(
-        &self,
-        shapes: &BTreeMap<String, Vec<usize>>,
-        plan: &Plan,
-    ) -> Result<(), String> {
-        let mut usage: BTreeMap<String, u64> = BTreeMap::new();
-        for (name, shape) in shapes {
-            let bytes = shape
-                .iter()
-                .try_fold(4u64, |n, d| n.checked_mul(*d as u64))
-                .ok_or("weight size overflow")?;
-            let owner = format!("{:?}", self.owner(name, plan));
-            let total = usage.entry(owner).or_default();
-            *total = total.checked_add(bytes).ok_or("weight budget overflow")?;
-            if *total > plan.parameter_budget_bytes {
-                return Err("per-device FP32 parameter budget exceeded".into());
-            }
-        }
-        Ok(())
-    }
     /// Relocate masters and optimizer moments together. Invalidate existing caches.
     /// Call only between optimizer updates; no graph is retained by the model itself.
     pub fn configure_runtime(&mut self, plan: Plan) -> Result<(), String> {
         plan.validate(self.config.num_hidden_layers)?;
-        self.check_budget(&echo::shapes(&self.config, self.exchange_windows)?, &plan)?;
+        self.runtime_estimate(&plan, self.adam.is_some())?;
         let devices = plan.devices(self.training)?;
         let owners = self
             .parameters
             .keys()
-            .map(|n| (n.clone(), devices[self.owner(n, &plan)].clone()))
+            .map(|n| (n.clone(), devices[plan.owner(n)].clone()))
             .collect::<BTreeMap<_, _>>();
         self.parameters = self
             .parameters
@@ -281,20 +458,23 @@ impl Model {
             .values()
             .map(|p| p.dims().iter().product::<usize>() as u64 * 4)
             .sum::<u64>();
-        Estimate {
-            weights,
-            gradients: if self.training { weights } else { 0 },
-            optimizer: if self.adam.is_some() { 2 * weights } else { 0 },
-            update_temporaries: if self.training {
-                if self.adam.is_some() {
-                    3 * weights
-                } else {
-                    weights
-                }
-            } else {
-                0
-            },
-        }
+        Estimate::for_weights(weights, self.training, self.adam.is_some())
+            .expect("allocated parameter state fits in u64")
+    }
+    /// Report known per-owner state for the current optimizer and runtime plan.
+    pub fn estimate_by_device(&self) -> Result<Vec<DeviceEstimate>, String> {
+        self.runtime_estimate(&self.plan, self.adam.is_some())
+    }
+    pub(super) fn runtime_estimate(
+        &self,
+        plan: &Plan,
+        adamw: bool,
+    ) -> Result<Vec<DeviceEstimate>, String> {
+        plan.admit(
+            &echo::shapes(&self.config, self.exchange_windows)?,
+            self.training,
+            adamw,
+        )
     }
     pub(super) fn layer_device(&self, layer: usize) -> Device {
         self.parameters[&format!("model.layers.{layer}.input_layernorm.weight")].device()

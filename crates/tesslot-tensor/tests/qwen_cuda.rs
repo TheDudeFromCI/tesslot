@@ -90,6 +90,7 @@ fn run(precision: Precision, dual: bool) {
         ],
         precision,
         parameter_budget_bytes: 256 * 1024,
+        device_budgets: None,
     };
     gpu.configure_runtime(plan.clone()).unwrap();
     let tol = match precision {

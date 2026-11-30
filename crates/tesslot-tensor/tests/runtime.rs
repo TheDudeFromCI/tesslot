@@ -2,7 +2,7 @@
 use tesslot_model::qwen::Config;
 use tesslot_tensor::qwen::{
     Model,
-    runtime::{Plan, Precision},
+    runtime::{DeviceBudget, Plan, Precision, Target},
 };
 #[test]
 fn placement_budget_and_capability_errors_are_actionable() {
@@ -42,6 +42,7 @@ fn placement_budget_and_capability_errors_are_actionable() {
             layers: vec![tesslot_tensor::qwen::runtime::Target::Cuda { index: 0 }],
             precision: Precision::F32,
             parameter_budget_bytes: 65536,
+            device_budgets: None,
         };
         assert!(
             model
@@ -55,6 +56,7 @@ fn placement_budget_and_capability_errors_are_actionable() {
         layers: vec![tesslot_tensor::qwen::runtime::Target::Cuda { index: 0 }],
         precision: Precision::F32,
         parameter_budget_bytes: 65536,
+        device_budgets: None,
     };
     assert!(
         model
@@ -85,6 +87,40 @@ fn explicit_budget_loader_accepts_dimensions_above_toy_limits() {
             .unwrap_err()
             .contains("tokenizer identity")
     );
+}
+
+#[test]
+fn selecting_adamw_and_relocating_use_the_same_budget_before_changing_state() {
+    let identity =
+        serde_json::from_str(include_str!("../../../fixtures/tokenizer-identity.json")).unwrap();
+    let mut model = Model::remix_demo(identity, 7, 42, true).unwrap();
+    let weights = model.estimate().weights;
+    let mut plan = Plan::cpu(1, 65536);
+    plan.device_budgets = Some(vec![DeviceBudget {
+        target: Target::Cpu,
+        budget_bytes: 3 * weights,
+        reserve_bytes: 0,
+        workspace_bytes: None,
+    }]);
+    model.configure_runtime(plan.clone()).unwrap();
+    assert_eq!(
+        model.estimate_by_device().unwrap()[0].known_required_bytes,
+        3 * weights
+    );
+    let rate = model.learning_rate;
+    let error = model.enable_adamw(Default::default(), 0.001).unwrap_err();
+    assert!(error.contains("device memory budget exceeded"), "{error}");
+    assert_eq!(model.optimizer_id(), "sgd-no-momentum/1");
+    assert_eq!(model.learning_rate, rate);
+
+    model.configure_runtime(Plan::cpu(1, 65536)).unwrap();
+    model.enable_adamw(Default::default(), 0.001).unwrap();
+    let error = model.configure_runtime(plan).unwrap_err();
+    assert!(error.contains("device memory budget exceeded"), "{error}");
+    assert_eq!(model.optimizer_id(), "adamw-f32/1");
+    let estimate = &model.estimate_by_device().unwrap()[0];
+    assert_eq!(estimate.known_required_bytes, 7 * weights);
+    assert!(estimate.budget.is_none());
 }
 
 #[test]
