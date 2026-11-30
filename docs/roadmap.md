@@ -88,4 +88,5 @@ copies of shared tensors on each owner within a frame.
 
 The [Milestone 4 qualification procedure](milestone-4.md) covers changed-placement
 resume and recomputation parity, sampled GPU memory, synchronized transfers and
-a bounded 1.7B full-parameter update. The workstation results are pending.
+a bounded 1.7B full-parameter update. The maintainer reported CUDA verification
+on November 30, 2026. The 1.7B outcome and measured values remain unrecorded.

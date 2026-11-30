@@ -1,5 +1,9 @@
 # Milestone 4 hardware qualification
 
+On November 30, 2026, the maintainer reported that CUDA verification passed.
+The workload details and per-run measurements remain unrecorded. CPU CI
+passed on the implementation commit. [CI run](https://github.com/TheDudeFromCI/tesslot/actions/runs/46380484184)
+
 The runtime assigns embeddings, the output head and shared window exchange to
 the root and assigns every local layer to its declared owner. A training plan
 can specify an independent memory budget and reserve per owner. Copying shared
