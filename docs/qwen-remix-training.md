@@ -33,6 +33,16 @@ actual JSON loss/gradient norm, sample/trajectory identity, effective target wei
 and chunk count; the final event identifies the published checkpoint. Per-update
 loss is measured before that update.
 
+Add `--checkpoint-every N` to either Remix trainer to save after every Nth
+completed optimizer update, using the total step count across resumes. For
+example, a run with `--output checkpoints/remix-80 --steps 80 --checkpoint-every 20`
+also publishes `remix-80.step-20`, `remix-80.step-40` and `remix-80.step-60` in
+the same directory. The final checkpoint is `remix-80`. Each intermediate
+checkpoint emits an `intermediate_checkpoint_saved` event and can be passed to
+`--resume` with a new output path. The trainer keeps each published checkpoint,
+so choose the interval based on how much disk space and replay time you want to
+spend. A process interruption leaves completed checkpoints available for recovery.
+
 The actual tokenizer JSON is loaded natively, with no padding/truncation, to derive
 its normalized fingerprint and dedicated controls. No identity is guessed from
 observed token IDs or a matching vocabulary size. The demo initializes random
@@ -125,12 +135,21 @@ For FP32 stability, weights are normalized in host scalar precision before the
 weighted FP32 reduction. Overflowing sums or coefficients that underflow FP32 are
 rejected. Every required positive-weight query must be present exactly once.
 
-AdamW uses learning rate 0.003, β₁=0.9, β₂=0.999, ε=1e-8, decay 0.01 and gradient
+By default, AdamW uses learning rate 0.003, β₁=0.9, β₂=0.999, ε=1e-8, decay 0.01 and gradient
 clipping at one. All parameters, including pretrained-compatible local block
 tensors, identities and query/exchange parameters, are eligible for optimization.
 Unused parameters receive explicit zero gradients; decay still applies. No LoRA
 or frozen-base substitution is introduced. Tensor storage/operations are FP32;
 host positional constants and weight accounting use higher scalar precision.
+
+The CLI also accepts `--optimizer sgd` for full-parameter SGD without momentum or
+weight decay (default rate 0.0001), and `--learning-rate` to set an explicit fresh-run
+rate. Resume preserves the checkpoint's optimizer and rate; explicit conflicting
+values are rejected. `--single-target` requires exactly one effective target in
+every sample and runs its exact attached causal prefix without an extra full
+gradient accumulator. It conflicts with `--recompute`; the latter supports multiple
+targets through exact gradient accumulation. See the [short local SGD/restart
+test](local-regression-tests.md) for the measured-hardware handoff.
 
 `tiny-qwen-remix-adamw/1` (and native explicit-SGD `tiny-qwen-remix-sgd/1`) stores
 model configuration/weights, moments and optimizer hyperparameters/count, architecture
@@ -139,8 +158,8 @@ weight-file hash, conversion version/seed, dataset file hash and completed-sampl
 cursor. Restore validates all versions, bounds, shapes and checksums before use.
 The existing temporary-directory and synced publication mechanism is reused;
 existing destinations are never overwritten. CLI interruption before final save
-discards unsaved progress; previous checkpoint directories remain valid. There is
-no persistent job scheduler, periodic checkpointing or Ctrl-C resume claim.
+discards updates after the last published checkpoint. The CLI has no persistent
+job scheduler or signal-triggered checkpointing.
 
 ## Opt-in verification and limits
 

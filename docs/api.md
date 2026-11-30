@@ -4,8 +4,7 @@ The protocol root is `/api/window-v1/`, independent of Tesslot's application
 version. [OpenAPI 3.1](openapi.json) specifies HTTP routes;
 [window-events/1](events.schema.json) describes proposed streaming envelopes.
 The schemas are checked in and served directly under `schemas/`; their Rust
-counterparts live in `tesslot-api`. Execution schemas are design contracts,
-not a claim that their backends accept/execute jobs yet.
+counterparts live in `tesslot-api`. Managed training is opt-in. Reserved execution routes describe future protocol behavior.
 
 ## Operational endpoints
 
@@ -18,11 +17,11 @@ not a claim that their backends accept/execute jobs yet.
 | GET `schemas/openapi.json` | OpenAPI document |
 | GET `schemas/events.json` | Proposed event JSON schema |
 
-The explicitly listed inference session, training dataset/job and agent task
-routes in OpenAPI return **501 capability_unimplemented**, including SSE/WebSocket
-paths. They do not create state, validate execution requests, contact providers,
-download models or execute tools. Unknown routes/versions return structured 404;
-unsupported methods return structured 405. The dashboard is at `/`.
+Inference session and agent task routes return **501 capability_unimplemented**,
+as do training routes when the operator has not enabled a catalog. Unknown
+routes/versions return structured 404 and unsupported methods return structured
+405. The dashboard is at `/`. See [managed training](training.md#managed-training-jobs)
+for training request and state semantics.
 
 Examples (the shown payloads are documentation examples, not measured outputs):
 

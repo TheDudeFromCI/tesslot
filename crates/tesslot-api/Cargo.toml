@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 tesslot-core.workspace = true
 tesslot-tensor = { path = "../tesslot-tensor" }
+tesslot-train = { path = "../tesslot-train" }
 tempfile = "3"
 serde.workspace = true
 serde_json.workspace = true

@@ -3,7 +3,7 @@
   "info": {
     "title": "Tesslot native window API",
     "version": "window-v1",
-    "description": "Milestone 1: loopback-only read-only status and discovery. Reserved execution routes return 501. Architecture-native streaming is designed but not yet served."
+    "description": "Loopback-only API with opt-in managed training. Reserved inference and agent execution routes return 501."
   },
   "servers": [
     {
@@ -376,6 +376,16 @@
           "training"
         ],
         "responses": {
+          "200": {
+            "description": "Registered dataset, model and runtime IDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingCatalog"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
             "content": {
@@ -397,7 +407,7 @@
             }
           },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -418,6 +428,16 @@
           "training"
         ],
         "responses": {
+          "202": {
+            "description": "Job started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingJob"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
             "content": {
@@ -438,8 +458,38 @@
               }
             }
           },
+          "409": {
+            "description": "A job is already active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid training request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Job storage failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -468,6 +518,27 @@
           "training"
         ],
         "responses": {
+          "200": {
+            "description": "Persistent jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "jobs"
+                  ],
+                  "properties": {
+                    "jobs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TrainingJob"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
             "content": {
@@ -489,7 +560,7 @@
             }
           },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -510,8 +581,28 @@
           "training"
         ],
         "responses": {
+          "202": {
+            "description": "Action accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingJob"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
             "content": {
               "application/json": {
                 "schema": {
@@ -530,8 +621,38 @@
               }
             }
           },
+          "409": {
+            "description": "Job state or worker conflicts with action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid runtime or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Job storage failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -563,8 +684,28 @@
           "training"
         ],
         "responses": {
+          "202": {
+            "description": "Action accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingJob"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
             "content": {
               "application/json": {
                 "schema": {
@@ -583,8 +724,38 @@
               }
             }
           },
+          "409": {
+            "description": "Job state or worker conflicts with action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid runtime or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Job storage failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -606,7 +777,17 @@
           }
         ],
         "description": "Reserved contract; backend is unimplemented. No job, session or tool is created.",
-        "x-implementation-status": "unimplemented"
+        "x-implementation-status": "unimplemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeTrainingJob"
+              }
+            }
+          }
+        }
       }
     },
     "/training/jobs/{id}/stop": {
@@ -616,8 +797,28 @@
           "training"
         ],
         "responses": {
+          "202": {
+            "description": "Action accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingJob"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
             "content": {
               "application/json": {
                 "schema": {
@@ -636,8 +837,38 @@
               }
             }
           },
+          "409": {
+            "description": "Job state or worker conflicts with action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid runtime or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Job storage failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -922,8 +1153,28 @@
           "training"
         ],
         "responses": {
+          "200": {
+            "description": "Job and current metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainingJob"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Non-loopback Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job",
             "content": {
               "application/json": {
                 "schema": {
@@ -943,7 +1194,7 @@
             }
           },
           "501": {
-            "description": "Capability unimplemented in milestone 1",
+            "description": "Managed training is disabled. Start the server with a training catalog.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1972,6 +2223,40 @@
             "enum": [
               "full_parameter_sft"
             ]
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4000,
+            "default": 20
+          },
+          "checkpoint_every": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4000,
+            "default": 20
+          },
+          "optimizer": {
+            "type": "string",
+            "enum": [
+              "sgd",
+              "adamw"
+            ],
+            "default": "sgd"
+          },
+          "learning_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "runtime_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-registered runtime profile. Defaults to cpu."
           }
         },
         "required": [
@@ -2416,6 +2701,147 @@
             "items": {
               "$ref": "#/components/schemas/CorpusCase"
             }
+          }
+        }
+      },
+      "ResumeTrainingJob": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runtime_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Select a registered runtime profile or keep the job's saved profile."
+          }
+        }
+      },
+      "TrainingCatalog": {
+        "type": "object",
+        "required": [
+          "datasets",
+          "models",
+          "runtimes"
+        ],
+        "properties": {
+          "datasets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TrainingJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "dataset_id",
+          "model_id",
+          "runtime_id",
+          "optimizer",
+          "steps",
+          "checkpoint_every",
+          "checkpoint_step",
+          "progress",
+          "error"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "pausing",
+              "stopping",
+              "paused",
+              "stopped",
+              "interrupted",
+              "completed",
+              "failed"
+            ]
+          },
+          "dataset_id": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "runtime_id": {
+            "type": "string"
+          },
+          "optimizer": {
+            "type": "string",
+            "enum": [
+              "sgd",
+              "adamw"
+            ]
+          },
+          "steps": {
+            "type": "integer"
+          },
+          "checkpoint_every": {
+            "type": "integer"
+          },
+          "checkpoint_step": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": "object",
+            "required": [
+              "step",
+              "loss",
+              "gradient_norm",
+              "validation_loss"
+            ],
+            "properties": {
+              "step": {
+                "type": "integer"
+              },
+              "loss": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "gradient_norm": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "validation_loss": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

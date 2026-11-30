@@ -1,5 +1,6 @@
 //! Local API foundation with opt-in CPU experiments. Unavailable routes fail explicitly.
 
+mod jobs;
 mod tiny;
 
 use axum::{
@@ -53,19 +54,10 @@ pub struct CreateInferenceSession {
     pub seed: u64,
 }
 
-/// Proposed training job request. Registration is intentionally unavailable.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateTrainingJob {
-    /// Registered dataset identity.
-    pub dataset_id: String,
-    /// Registered architecture-converted model.
-    pub model_id: String,
-    /// Full trajectory is one optimization unit; never detached chunks.
-    pub mode: TrainingMode,
-}
+pub use jobs::CreateTrainingJob;
+
 /// Deliberately excludes implicit truncated backpropagation.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrainingMode {
     /// All eligible parameters, attached full-trajectory gradients.
@@ -142,6 +134,7 @@ pub enum EventPayload {
 #[derive(Clone)]
 struct AppState {
     started: Instant,
+    jobs: Option<Arc<jobs::Service>>,
     tiny: Option<Arc<tiny::Experiment>>,
     tiny_echo: Option<Arc<tiny::Experiment>>,
     tiny_corpus: Option<Arc<tiny::Experiment>>,
@@ -149,7 +142,7 @@ struct AppState {
 
 /// Build the local API and embedded static dashboard with one execution path.
 pub fn router() -> Router {
-    build_router(None, None, None)
+    build_router(None, None, None, None)
 }
 /// Enable the bounded random-Qwen CPU experiment explicitly.
 pub fn experimental_router() -> Result<Router, String> {
@@ -157,6 +150,12 @@ pub fn experimental_router() -> Result<Router, String> {
 }
 /// Operator-selected experiment checkpoint root; HTTP clients cannot choose paths.
 pub fn experimental_router_at(directory: std::path::PathBuf) -> Result<Router, String> {
+    with_experiments(directory, None)
+}
+fn with_experiments(
+    directory: std::path::PathBuf,
+    jobs: Option<Arc<jobs::Service>>,
+) -> Result<Router, String> {
     let base = Arc::new(tiny::Experiment::new(directory.clone(), tiny::Kind::Base)?);
     let echo = Arc::new(tiny::Experiment::new(
         directory.join("echo"),
@@ -166,15 +165,17 @@ pub fn experimental_router_at(directory: std::path::PathBuf) -> Result<Router, S
         directory.join("echo-corpus"),
         tiny::Kind::Corpus,
     )?);
-    Ok(build_router(Some(base), Some(echo), Some(corpus)))
+    Ok(build_router(Some(base), Some(echo), Some(corpus), jobs))
 }
 fn build_router(
     tiny: Option<Arc<tiny::Experiment>>,
     tiny_echo: Option<Arc<tiny::Experiment>>,
     tiny_corpus: Option<Arc<tiny::Experiment>>,
+    jobs: Option<Arc<jobs::Service>>,
 ) -> Router {
     let mut api = Router::new()
         .route("/system/status", get(status))
+        .merge(jobs::routes())
         .merge(tiny::routes(tiny::Kind::Base))
         .merge(tiny::routes(tiny::Kind::Echo))
         .merge(tiny::routes(tiny::Kind::Corpus))
@@ -187,11 +188,6 @@ fn build_router(
         "/inference/sessions",
         "/inference/sessions/{id}/input",
         "/inference/sessions/{id}/cancel",
-        "/training/datasets",
-        "/training/jobs",
-        "/training/jobs/{id}/pause",
-        "/training/jobs/{id}/resume",
-        "/training/jobs/{id}/stop",
         "/agents/sessions",
         "/agents/tasks",
     ] {
@@ -201,9 +197,6 @@ fn build_router(
         "/inference/sessions/{id}",
         "/inference/sessions/{id}/events",
         "/inference/sessions/{id}/socket",
-        "/training/datasets",
-        "/training/jobs",
-        "/training/jobs/{id}",
         "/agents/tasks/{id}",
         "/agents/tasks/{id}/events",
     ] {
@@ -238,6 +231,7 @@ fn build_router(
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(Arc::new(AppState {
             started: Instant::now(),
+            jobs,
             tiny,
             tiny_echo,
             tiny_corpus,
@@ -246,18 +240,32 @@ fn build_router(
 
 /// Serve validated loopback configuration until Ctrl-C; no production tool executor.
 pub async fn serve(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
-    serve_selected(config, false).await
+    serve_selected(config, false, None).await
 }
 /// Start the same public server with the explicitly opt-in tiny experiment.
 pub async fn serve_experimental(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
-    serve_selected(config, true).await
+    serve_selected(config, true, None).await
 }
-async fn serve_selected(config: &Config, tiny: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// Enable managed training from an operator-selected local catalog.
+pub async fn serve_training(
+    config: &Config,
+    catalog: &std::path::Path,
+    tiny: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serve_selected(config, tiny, Some(catalog)).await
+}
+async fn serve_selected(
+    config: &Config,
+    tiny: bool,
+    catalog: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
     config.validate()?;
+    let jobs = catalog.map(jobs::Service::open).transpose()?.map(Arc::new);
     let router = if tiny {
-        experimental_router().map_err(std::io::Error::other)?
+        with_experiments(std::path::PathBuf::from(".tesslot/tiny-qwen"), jobs.clone())
+            .map_err(std::io::Error::other)?
     } else {
-        router()
+        build_router(None, None, None, jobs.clone())
     };
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     println!("Server URL: http://{}", listener.local_addr()?);
@@ -266,6 +274,9 @@ async fn serve_selected(config: &Config, tiny: bool) -> Result<(), Box<dyn std::
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
+    if let Some(jobs) = jobs {
+        tokio::task::spawn_blocking(move || jobs.shutdown()).await?;
+    }
     Ok(())
 }
 
@@ -278,6 +289,16 @@ async fn status(State(state): State<Arc<AppState>>) -> Json<SystemStatus> {
         status: "ready".into(),
         capabilities: tesslot_core::capabilities()
             .into_iter()
+            .map(|(key, value)| {
+                (
+                    key,
+                    if key == "training" && state.jobs.is_some() {
+                        "available"
+                    } else {
+                        value
+                    },
+                )
+            })
             .chain(std::iter::once((
                 "tiny_qwen_experiment",
                 if state.tiny.is_some() {

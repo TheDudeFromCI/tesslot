@@ -54,7 +54,6 @@
         <section class="workspace">
           <div class="section-heading">
             <p class="eyebrow">WORKSPACE</p>
-            <span class="tag">MILESTONE 02</span>
           </div>
           <h2 id="workspace-title">Inference</h2>
           <p id="workspace-description"></p>
@@ -65,6 +64,20 @@
               <p id="capability-detail">Connecting to the public API.</p>
             </div>
           </div>
+        </section>
+        <section id="training-panel" class="workspace" hidden>
+          <h2>Training jobs</h2>
+          <form id="training-form">
+            <label>Dataset <select id="training-dataset" required></select></label>
+            <label>Model <select id="training-model" required></select></label>
+            <label>Runtime <select id="training-runtime" required></select></label>
+            <label>Updates <input id="training-steps" type="number" min="1" max="4000" value="20" required /></label>
+            <label>Checkpoint interval <input id="training-interval" type="number" min="1" max="4000" value="20" required /></label>
+            <label>Optimizer <select id="training-optimizer"><option value="sgd">SGD</option><option value="adamw">AdamW</option></select></label>
+            <button id="training-start" disabled>Start training</button>
+          </form>
+          <p id="training-message" role="status"></p>
+          <div id="training-jobs"></div>
         </section>
         <section id="tiny-panel" class="workspace">
           <h2>Tiny Qwen experiment</h2>
