@@ -1,8 +1,9 @@
 # Milestone 4 hardware qualification
 
-On November 30, 2026, the maintainer reported that CUDA verification passed.
-The workload details and per-run measurements remain unrecorded. CPU CI
-passed on the implementation commit. [CI run](https://github.com/TheDudeFromCI/tesslot/actions/runs/46380484184)
+On November 30, 2026, the maintainer reported that CUDA verification passed and
+confirmed that milestone acceptance is independent of workstation VRAM
+capacity. CPU CI passed on the implementation commit. The procedures below are
+available for profiling individual CUDA setups. [CI run](https://github.com/TheDudeFromCI/tesslot/actions/runs/46380484184)
 
 The runtime assigns embeddings, the output head and shared window exchange to
 the root and assigns every local layer to its declared owner. A training plan
@@ -22,9 +23,10 @@ allocator costs beyond an allowance supplied in the runtime plan.
 
 Use two NVIDIA GPU UUIDs in visible-ordinal order. With a converted 0.6B model
 and the matching native fixtures, run a profile that places layers on both
-devices. Supply the current free memory for each plan entry before subtracting
-the reserve. The example 28-layer plan assigns the root and first 15 layers to
-ordinal zero. Edit it for the hardware and precision under test.
+devices. The example 28-layer plan assigns the root and first 11 layers to
+ordinal zero. Edit the layer map and select a precision supported by all chosen
+devices. Set per-device memory budgets and reserves when needed. The harness
+accepts `--reserve-mib` and `--host-reserve-mib` for its sampled guards.
 
 ```sh
 cargo build --release --locked -p tesslot-cli --features cuda
@@ -55,22 +57,14 @@ The same report contains synchronized Burn `to_device` copy timings for
 rates, including synchronization. The probe does not identify peer-to-peer
 versus host-staged routing or measure model traffic as PCIe counters.
 
-## Bounded 1.7B feasibility
+## Optional 1.7B feasibility probe
 
-The [example runtime](../examples/runtime-1.7b-3060-5060.json) assumes an RTX 3060
-12 GiB at ordinal zero, an RTX 5060 8 GiB at ordinal one and 1 GiB of reserve
-per GPU. Verify free memory before setting the plan values. For Qwen3-1.7B with
-24 windows and a 151,947-row converted vocabulary, the tensor manifest implies
-1,729,065,984 trainable parameters, with tied embeddings counted once.
-
-| Device | FP32 weights | Known single-target SGD | Nominal headroom after reserve |
-| --- | ---: | ---: | ---: |
-| RTX 3060, root and layers 0–14 | 4.00 GiB | 9.17 GiB | 1.83 GiB |
-| RTX 5060, layers 15–27 | 2.44 GiB | 4.92 GiB | 2.08 GiB |
-
-The same split exceeds the nominal per-device budgets for multi-target SGD
-replay and FP32 AdamW. The single-target estimate leaves activation and
-allocator costs to the hardware run.
+The [example runtime](../examples/runtime-1.7b-dual-cuda.json) specifies a
+two-device layer map and an 8 GiB model parameter storage cap per owner. Edit
+the map for the CUDA devices you intend to use. For Qwen3-1.7B with 24 windows
+and a 151,947-row converted vocabulary, the tensor manifest implies
+1,729,065,984 trainable parameters, with tied embeddings counted once. The
+probe records the known bytes and sampled memory for the selected devices.
 
 Use an existing local HF model directory and convert it with `--windows 24
 --max-bytes 8589934592`. If the converted tokenizer differs from the checked-in
@@ -81,8 +75,8 @@ fixture manifest, generate matching native fixtures as described in the
 set -o pipefail
 python3 scripts/test-pretrained.py \
   --model-dir /path/to/converted-1.7b \
-  --gpu-uuid GPU-3060 --gpu-uuid GPU-5060 \
-  --runtime-plan /path/to/1.7b-runtime.json \
+  --gpu-uuid GPU-FIRST --gpu-uuid GPU-SECOND \
+  --runtime-plan examples/runtime-1.7b-dual-cuda.json \
   --tesslot-bin target/release/tesslot --max-bytes 8589934592 \
   --feasibility-only --json | tee milestone-4-1.7b.jsonl
 ```

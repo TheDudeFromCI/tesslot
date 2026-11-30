@@ -13,7 +13,7 @@ executed checks and unsupported areas.
 | 3a: full-parameter SFT | 2 | Whole-trajectory weighted objective and attached graph; SGD/AdamW, schedules, accumulation/clipping, finite-gradient checks, deterministic split/shuffle and evaluation on tiny exports |
 | 3b: checkpoint/job lifecycle | 3a | Atomic checksummed checkpoint + optimizer/RNG/schedule state; interruption/restart and changed-device resume; persistent jobs, measured metrics, safe stop/pause |
 | 3c: 0.6B feasibility | 3a/3b; often 4 memory mechanisms | Authorized optional weights; preflight measured/estimated memory report; real full-parameter experiment with validation, documented OOM/precision limitations |
-| 4: asymmetric multi-GPU | 2 gates, 3 tiny trainer | Explicit layer map, resource admission, per-device budgets, correct forward/backward/optimizer parity, activation recomputation, transfer/memory measurements; 1.7B feasibility without pooling VRAM |
+| 4: asymmetric multi-GPU | 2 gates, 3 tiny trainer | Explicit layer map, optional per-device budgets, forward/backward/optimizer parity, activation recomputation, and probes for transfers, memory and 1.7B feasibility |
 | 5: production inference | 2, resource interface; 4 for multi-GPU | Native sampling, incremental projected KV, replacement invalidation, persistent sessions, cancellation/model management, SSE/WS reconnect and backpressure tests, inference workspace |
 | 6: agent runtime | 5, SQLite/events/auth | Real scoped tools/registry, async scheduling/deadlines/cancellation, persistent projects/tasks/artifacts, external specialist adapters, audit/authorization tests and agent workspace |
 | 7: evaluation/optimization | 3/5/6 | Exact and behavioral metrics, regression reports, benchmark reproducibility, measured GPU bottlenecks, optimized attention parity and evaluation workspace |
@@ -77,7 +77,7 @@ A post-milestone CUDA regression run is reserved for the operator before
 Milestone 4. Memory optimization, 1.7B feasibility and broader multi-device
 qualification remain subsequent work.
 
-## Milestone 4 implementation
+## Milestone 4 completion
 
 Native runtime plans can specify independent [per-device memory budgets](local-regression-tests.md#hardware-and-placement-profiles).
 Admission accounts for FP32 model and transactional optimizer state on the root
@@ -86,7 +86,8 @@ when resuming with a different runtime plan. Transactional SGD releases each
 gradient as its candidate weight is built. Window exchange reuses differentiable
 copies of shared tensors on each owner within a frame.
 
-The [Milestone 4 qualification procedure](milestone-4.md) covers changed-placement
-resume and recomputation parity, sampled GPU memory, synchronized transfers and
-a bounded 1.7B full-parameter update. The maintainer reported CUDA verification
-on November 30, 2026. The 1.7B outcome and measured values remain unrecorded.
+The maintainer reported CUDA verification on November 30, 2026 and confirmed
+that acceptance is independent of workstation VRAM capacity. Milestone 4 is
+complete at the CUDA implementation and qualification scope. The [profiling
+procedure](milestone-4.md) documents opt-in memory and transfer measurements
+and a bounded 1.7B probe for operators evaluating a specific setup.

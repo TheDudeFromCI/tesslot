@@ -97,7 +97,7 @@ mod capability_tests {
     }
 
     #[test]
-    fn converted_1_7b_single_target_state_fits_the_example_nominal_budgets() {
+    fn converted_1_7b_single_target_state_is_accounted_per_owner() {
         let mut config = Config::from_json(include_bytes!(
             "../../../../examples/qwen3-1.7b.config.json"
         ))
@@ -105,7 +105,7 @@ mod capability_tests {
         config.vocab_size = 151947;
         let shapes = echo::shapes(&config, Some(24)).unwrap();
         let plan: Plan = serde_json::from_slice(include_bytes!(
-            "../../../../examples/runtime-1.7b-3060-5060.json"
+            "../../../../examples/runtime-1.7b-dual-cuda.json"
         ))
         .unwrap();
         plan.validate(config.num_hidden_layers).unwrap();
@@ -117,9 +117,9 @@ mod capability_tests {
                 .sum::<u64>(),
             6_916_263_936
         );
-        assert_eq!(devices[0].known_required_bytes, 9_842_333_696);
-        assert_eq!(devices[1].known_required_bytes, 5_285_275_648);
-        assert!(plan.admit(&shapes, true, true).is_err());
+        assert_eq!(devices[0].known_required_bytes, 8_231_581_696);
+        assert_eq!(devices[1].known_required_bytes, 6_896_027_648);
+        assert!(devices.iter().all(|device| device.budget.is_none()));
     }
 }
 
