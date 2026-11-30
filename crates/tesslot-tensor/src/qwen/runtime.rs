@@ -34,7 +34,7 @@ mod capability_tests {
             parameter_budget_bytes: 128,
             device_budgets: Some(vec![
                 budget(second.clone(), 1000),
-                budget(first.clone(), 71),
+                budget(first.clone(), 63),
             ]),
         };
         let shapes = BTreeMap::from([
@@ -48,18 +48,18 @@ mod capability_tests {
         let error = plan.admit(&shapes, true, false).unwrap_err();
         assert!(error.contains("Cuda { index: 0 }"), "{error}");
         assert!(
-            error.contains("64 known bytes required, 63 bytes available"),
+            error.contains("56 known bytes required, 55 bytes available"),
             "{error}"
         );
 
-        plan.device_budgets.as_mut().unwrap()[1].budget_bytes = 72;
+        plan.device_budgets.as_mut().unwrap()[1].budget_bytes = 64;
         let estimate = plan.admit(&shapes, true, false).unwrap();
         assert_eq!(estimate[0].target, first);
         assert_eq!(estimate[0].state.weights, 20);
-        assert_eq!(estimate[0].known_required_bytes, 64);
+        assert_eq!(estimate[0].known_required_bytes, 56);
         assert_eq!(estimate[1].target, second);
         assert_eq!(estimate[1].state.weights, 48);
-        assert_eq!(estimate[1].known_required_bytes, 148);
+        assert_eq!(estimate[1].known_required_bytes, 120);
         assert!(plan.admit(&shapes, true, true).is_err());
         assert_eq!(
             plan.admit(&shapes, false, false).unwrap()[0].known_required_bytes,
@@ -94,6 +94,32 @@ mod capability_tests {
                 .unwrap_err()
                 .contains("overflow")
         );
+    }
+
+    #[test]
+    fn converted_1_7b_single_target_state_fits_the_example_nominal_budgets() {
+        let mut config = Config::from_json(include_bytes!(
+            "../../../../examples/qwen3-1.7b.config.json"
+        ))
+        .unwrap();
+        config.vocab_size = 151947;
+        let shapes = echo::shapes(&config, Some(24)).unwrap();
+        let plan: Plan = serde_json::from_slice(include_bytes!(
+            "../../../../examples/runtime-1.7b-3060-5060.json"
+        ))
+        .unwrap();
+        plan.validate(config.num_hidden_layers).unwrap();
+        let devices = plan.admit(&shapes, true, false).unwrap();
+        assert_eq!(
+            devices
+                .iter()
+                .map(|device| device.state.weights)
+                .sum::<u64>(),
+            6_916_263_936
+        );
+        assert_eq!(devices[0].known_required_bytes, 9_842_333_696);
+        assert_eq!(devices[1].known_required_bytes, 5_285_275_648);
+        assert!(plan.admit(&shapes, true, true).is_err());
     }
 }
 
@@ -216,7 +242,8 @@ impl Plan {
         training: bool,
         adamw: bool,
     ) -> Result<Vec<DeviceEstimate>, String> {
-        let mut weights: BTreeMap<_, u64> = self.targets().into_iter().map(|t| (t, 0)).collect();
+        let mut weights: BTreeMap<_, (u64, u64)> =
+            self.targets().into_iter().map(|t| (t, (0, 0))).collect();
         for (name, shape) in shapes {
             let bytes = shape
                 .iter()
@@ -225,7 +252,8 @@ impl Plan {
             let usage = weights
                 .get_mut(self.owner(name))
                 .expect("owner comes from plan");
-            *usage = usage.checked_add(bytes).ok_or("weight budget overflow")?;
+            usage.0 = usage.0.checked_add(bytes).ok_or("weight budget overflow")?;
+            usage.1 = usage.1.max(bytes);
         }
         let budgets: BTreeMap<_, _> = self
             .device_budgets
@@ -234,14 +262,14 @@ impl Plan {
             .map(|budget| (&budget.target, budget))
             .collect();
         let mut estimates = Vec::with_capacity(weights.len());
-        for (target, weights) in weights {
+        for (target, (weights, largest)) in weights {
             if weights > self.parameter_budget_bytes {
                 return Err(format!(
                     "per-device FP32 parameter budget exceeded for {target:?}: {weights} bytes required, {} bytes allowed",
                     self.parameter_budget_bytes
                 ));
             }
-            let state = Estimate::for_weights(weights, training, adamw)?;
+            let state = Estimate::for_weights(weights, largest, training, adamw)?;
             let budget = budgets.get(target).copied().cloned();
             let workspace = budget.as_ref().and_then(|b| b.workspace_bytes).unwrap_or(0);
             let known_required_bytes = [
@@ -253,20 +281,14 @@ impl Plan {
             .into_iter()
             .try_fold(weights, u64::checked_add)
             .ok_or("device memory estimate overflow")?;
-            if let Some(budget) = &budget {
-                let allowed = budget.budget_bytes - budget.reserve_bytes;
-                if known_required_bytes > allowed {
-                    return Err(format!(
-                        "device memory budget exceeded for {target:?}: {known_required_bytes} known bytes required, {allowed} bytes available after reserve"
-                    ));
-                }
-            }
-            estimates.push(DeviceEstimate {
+            let estimate = DeviceEstimate {
                 target: target.clone(),
                 state,
                 known_required_bytes,
                 budget,
-            });
+            };
+            estimate.check_budget(known_required_bytes)?;
+            estimates.push(estimate);
         }
         Ok(estimates)
     }
@@ -320,7 +342,7 @@ impl Target {
     }
 }
 /// Persistent-state estimate; explicitly excludes sequence-dependent activations and allocator buffers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct Estimate {
     /// FP32 trainable weights.
     pub weights: u64,
@@ -328,11 +350,16 @@ pub struct Estimate {
     pub gradients: u64,
     /// Two FP32 AdamW moments (zero for SGD/inference).
     pub optimizer: u64,
-    /// Candidate weights and (for AdamW) two new moment arrays during transactional updates.
+    /// SGD's largest candidate weight per owner, or conservative AdamW candidate state.
     pub update_temporaries: u64,
 }
 impl Estimate {
-    fn for_weights(weights: u64, training: bool, adamw: bool) -> Result<Self, String> {
+    fn for_weights(
+        weights: u64,
+        largest: u64,
+        training: bool,
+        adamw: bool,
+    ) -> Result<Self, String> {
         let scaled = |copies| {
             weights
                 .checked_mul(copies)
@@ -342,13 +369,13 @@ impl Estimate {
             weights,
             gradients: scaled(u64::from(training))?,
             optimizer: scaled(if adamw { 2 } else { 0 })?,
-            update_temporaries: scaled(if !training {
+            update_temporaries: if !training {
                 0
             } else if adamw {
-                3
+                scaled(3)?
             } else {
-                1
-            })?,
+                largest
+            },
         })
     }
 }
@@ -363,6 +390,20 @@ pub struct DeviceEstimate {
     pub known_required_bytes: u64,
     /// Operator-provided cap and allowances, if configured.
     pub budget: Option<DeviceBudget>,
+}
+impl DeviceEstimate {
+    fn check_budget(&self, known_bytes: u64) -> Result<(), String> {
+        if let Some(budget) = &self.budget {
+            let allowed = budget.budget_bytes - budget.reserve_bytes;
+            if known_bytes > allowed {
+                return Err(format!(
+                    "device memory budget exceeded for {:?}: {known_bytes} known bytes required, {allowed} bytes available after reserve",
+                    self.target
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 impl Model {
     /// Load already validated named tensors without tiny-demo dimensional caps.
@@ -453,17 +494,35 @@ impl Model {
     }
     /// Estimate persistent training state before execution, without pretending activations are known.
     pub fn estimate(&self) -> Estimate {
-        let weights = self
-            .parameters
-            .values()
-            .map(|p| p.dims().iter().product::<usize>() as u64 * 4)
-            .sum::<u64>();
-        Estimate::for_weights(weights, self.training, self.adam.is_some())
-            .expect("allocated parameter state fits in u64")
+        let mut total = Estimate::default();
+        for device in self
+            .estimate_by_device()
+            .expect("allocated model passed admission")
+        {
+            total.weights += device.state.weights;
+            total.gradients += device.state.gradients;
+            total.optimizer += device.state.optimizer;
+            total.update_temporaries += device.state.update_temporaries;
+        }
+        total
     }
     /// Report known per-owner state for the current optimizer and runtime plan.
     pub fn estimate_by_device(&self) -> Result<Vec<DeviceEstimate>, String> {
         self.runtime_estimate(&self.plan, self.adam.is_some())
+    }
+    pub(super) fn check_remix_accumulator_budget(&self) -> Result<(), String> {
+        if self.adam.is_none() {
+            for estimate in self.estimate_by_device()? {
+                let known_bytes = estimate
+                    .known_required_bytes
+                    .checked_add(estimate.state.gradients)
+                    .ok_or("device memory estimate overflow")?;
+                estimate
+                    .check_budget(known_bytes)
+                    .map_err(|error| format!("multi-target replay: {error}"))?;
+            }
+        }
+        Ok(())
     }
     pub(super) fn runtime_estimate(
         &self,

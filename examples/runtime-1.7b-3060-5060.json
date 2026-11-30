@@ -1,0 +1,39 @@
+{
+  "root": {"kind": "cuda", "index": 0},
+  "layers": [
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 0},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1},
+    {"kind": "cuda", "index": 1}
+  ],
+  "precision": "tf32",
+  "parameter_budget_bytes": 8589934592,
+  "device_budgets": [
+    {"target": {"kind": "cuda", "index": 0}, "budget_bytes": 12884901888, "reserve_bytes": 1073741824},
+    {"target": {"kind": "cuda", "index": 1}, "budget_bytes": 8589934592, "reserve_bytes": 1073741824}
+  ]
+}

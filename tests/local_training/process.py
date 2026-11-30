@@ -66,6 +66,7 @@ class ProbeRunner:
             with (self.output/(name+'.memory.jsonl')).open('w') as memory, stdout_path.open('w') as stdout, stderr_path.open('w') as stderr:
                 def sample():
                     value = self.observe()
+                    value['child_active'] = child is not None and child.poll() is None
                     samples.append(value)
                     memory.write(json.dumps(value)+'\n')
                     memory.flush()
@@ -111,13 +112,15 @@ class ProbeRunner:
                 record.update(status='out_of_memory', error='child reported out of memory; inspect stderr')
             record['last_phase'] = record['phases'][-1] if record['phases'] else None
             record['elapsed_seconds'] = time.monotonic()-start
+            record['active_memory_samples'] = sum(s['child_active'] for s in samples)
             record['sampled_peak_device_used_mib'] = max((s['used_mib'] for s in samples if 'used_mib' in s), default=None)
             record['sampled_min_free_mib'] = min((s['free_mib'] for s in samples if 'free_mib' in s), default=None)
             record['sampled_min_host_available_mib'] = min((s['host_available_mib'] for s in samples if 'host_available_mib' in s), default=None)
             per_device = {}
             for sample in samples:
                 for device in sample.get('devices', []):
-                    summary = per_device.setdefault(device['uuid'], dict(peak_used_mib=0, min_free_mib=device['free_mib']))
+                    summary = per_device.setdefault(device['uuid'], dict(baseline_used_mib=device['used_mib'],
+                        peak_used_mib=0, min_free_mib=device['free_mib']))
                     summary['peak_used_mib'] = max(summary['peak_used_mib'], device['used_mib'])
                     summary['min_free_mib'] = min(summary['min_free_mib'], device['free_mib'])
             record['per_device_memory'] = per_device

@@ -82,6 +82,10 @@ qualification remain subsequent work.
 Native runtime plans can specify independent [per-device memory budgets](local-regression-tests.md#hardware-and-placement-profiles).
 Admission accounts for FP32 model and transactional optimizer state on the root
 and layer owners. Foreground and managed training use the same checks, including
-when resuming with a different runtime plan. Hardware qualification still needs
-measured free and peak memory, changed-placement numerical parity, activation
-recomputation savings, transfer measurements and a 1.7B feasibility run.
+when resuming with a different runtime plan. Transactional SGD releases each
+gradient as its candidate weight is built. Window exchange reuses differentiable
+copies of shared tensors on each owner within a frame.
+
+The [Milestone 4 qualification procedure](milestone-4.md) covers changed-placement
+resume and recomputation parity, sampled GPU memory, synchronized transfers and
+a bounded 1.7B full-parameter update. The workstation results are pending.

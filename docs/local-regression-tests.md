@@ -101,8 +101,10 @@ availability when setting the budget. This native check uses the values in the
 plan and does not sample or reserve physical memory.
 
 Inference checks FP32 weights. An autograd model load also budgets gradients
-and candidate weights. With AdamW, the check adds the current and candidate
-FP32 moments. Reduced matmul precision uses the same persistent FP32 storage.
+and the largest SGD candidate tensor on each device. Multi-target SGD replay
+checks room for the extra gradient accumulator before replay. AdamW checks
+the current and candidate FP32 moments and candidate weights. Reduced matmul
+precision uses the same persistent FP32 storage.
 Fresh local training and managed jobs check before the first update. Resume
 with an explicit plan checks the saved optimizer's requirements before model
 state moves to the requested devices. The existing `persistent_state_estimate`
@@ -155,6 +157,10 @@ additional to the known state categories. Per-device memory traces retain UUIDs
 and visible-ordinal mapping through the profile and command provenance.
 Known insufficient SGD state or dense host-import storage prevents that training
 profile from launching. This does not claim that inference alone cannot fit.
+
+Use `--compare-recompute` for matched attached and recomputed updates and
+`--feasibility-only` for one single-target SGD diagnostic without checkpoints.
+The [Milestone 4 procedure](milestone-4.md) explains both modes.
 
 This replaces the separate preparation, forward/backward smoke, minimal restart
 and readiness-sweep wrappers. No compatibility wrappers are retained. The native

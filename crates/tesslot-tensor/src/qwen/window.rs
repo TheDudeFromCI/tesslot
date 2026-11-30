@@ -16,6 +16,14 @@ pub(super) struct Frame {
     pub keys: Vec<T>,
     pub values: Vec<T>,
 }
+struct FrameExchange {
+    masks: Option<(Tensor<2, Bool>, Tensor<2, Bool>)>,
+    scale: T,
+    bias: T,
+    query: T,
+    out: T,
+    identities: Option<T>,
+}
 impl Model {
     // One select per embedding table/frame avoids a full embedding-table gradient
     // allocation for every individual sliced token in the same frame.
@@ -137,15 +145,41 @@ impl Model {
         let mut x = self.frame_embeddings(rows);
         let mut own_keys = Vec::new();
         let mut own_values = Vec::new();
+        let mut exchange_by_owner = BTreeMap::new();
         for layer in 0..c.num_hidden_layers {
             let device = self.layer_device(layer);
             x = x.to_device(&device);
-            let masks = masks.as_ref().map(|(local, global)| {
-                (
-                    local.clone().to_device(&device),
-                    global.clone().to_device(&device),
-                )
-            });
+            // These differentiable copies are shared by layers on the same owner
+            // within this frame. Backward still reaches the root parameter masters.
+            let exchange = exchange_by_owner
+                .entry(&self.plan.layers[layer])
+                .or_insert_with(|| {
+                    let parameter = |name: &str| self.parameters[name].clone().to_device(&device);
+                    FrameExchange {
+                        masks: masks.as_ref().map(|(local, global)| {
+                            (
+                                local.clone().to_device(&device),
+                                global.clone().to_device(&device),
+                            )
+                        }),
+                        scale: parameter("kidra.exchange.norm.weight"),
+                        bias: parameter("kidra.exchange.norm.bias"),
+                        query: parameter("kidra.exchange.query.weight").transpose(),
+                        out: parameter("kidra.exchange.out.weight").transpose(),
+                        identities: (count > 0).then(|| {
+                            parameter("kidra.exchange.identities.weight").select(
+                                0,
+                                Tensor::<1, Int>::from_data(
+                                    TensorData::new(
+                                        slots.iter().map(|&slot| slot as i64).collect::<Vec<_>>(),
+                                        [count],
+                                    ),
+                                    &device,
+                                ),
+                            )
+                        }),
+                    }
+                });
             let p = format!("model.layers.{layer}.");
             let h = self.norm(x.clone(), &(p.clone() + "input_layernorm.weight"));
             let q = self.linear(h.clone(), &(p.clone() + "self_attn.q_proj.weight"));
@@ -194,16 +228,18 @@ impl Model {
                 );
                 let kh = head / (c.num_attention_heads / c.num_key_value_heads);
                 let kstart = kh * c.head_dim;
-                responses.push(if let (Some((k, v)), Some((mask, _))) = (&memory, &masks) {
-                    self.attend(
-                        query,
-                        k.clone().slice([0..count, kstart..kstart + c.head_dim]),
-                        v.clone().slice([0..count, kstart..kstart + c.head_dim]),
-                        mask.clone(),
-                    )
-                } else {
-                    query * 0.0
-                });
+                responses.push(
+                    if let (Some((k, v)), Some((mask, _))) = (&memory, &exchange.masks) {
+                        self.attend(
+                            query,
+                            k.clone().slice([0..count, kstart..kstart + c.head_dim]),
+                            v.clone().slice([0..count, kstart..kstart + c.head_dim]),
+                            mask.clone(),
+                        )
+                    } else {
+                        query * 0.0
+                    },
+                );
             }
             x = x + self.linear(
                 T::cat(responses, 1),
@@ -215,43 +251,33 @@ impl Model {
             x = x + self.linear(up * silu(gate), &(p + "mlp.down_proj.weight"));
             let centered = x.clone() - x.clone().mean_dim(1);
             let h = centered.clone() / (centered.powf_scalar(2.0).mean_dim(1) + 1e-5).sqrt();
-            let h = h * self.parameters["kidra.exchange.norm.weight"]
-                .clone()
-                .to_device(&device)
-                + self.parameters["kidra.exchange.norm.bias"]
-                    .clone()
-                    .to_device(&device);
-            let q = self.linear(h, "kidra.exchange.query.weight");
+            let h = h * exchange.scale.clone() + exchange.bias.clone();
+            let q = self.matmul(h, exchange.query.clone());
             let mut responses = Vec::new();
             for head in 0..c.num_attention_heads {
                 let start = head * c.head_dim;
                 let kh = head / (c.num_attention_heads / c.num_key_value_heads);
                 let kstart = kh * c.head_dim;
                 let query = q.clone().slice([0..n, start..start + c.head_dim]);
-                responses.push(if let (Some((k, v)), Some((_, mask))) = (&memory, &masks) {
-                    let identities = T::cat(
-                        slots
-                            .iter()
-                            .map(|slot| {
-                                self.parameters["kidra.exchange.identities.weight"]
+                responses.push(
+                    if let (Some((k, v)), Some((_, mask)), Some(identities)) =
+                        (&memory, &exchange.masks, &exchange.identities)
+                    {
+                        self.attend(
+                            query,
+                            k.clone().slice([0..count, kstart..kstart + c.head_dim])
+                                + identities
                                     .clone()
-                                    .to_device(&device)
-                                    .slice([*slot..*slot + 1, kstart..kstart + c.head_dim])
-                            })
-                            .collect(),
-                        0,
-                    );
-                    self.attend(
-                        query,
-                        k.clone().slice([0..count, kstart..kstart + c.head_dim]) + identities,
-                        v.clone().slice([0..count, kstart..kstart + c.head_dim]),
-                        mask.clone(),
-                    )
-                } else {
-                    query * 0.0
-                });
+                                    .slice([0..count, kstart..kstart + c.head_dim]),
+                            v.clone().slice([0..count, kstart..kstart + c.head_dim]),
+                            mask.clone(),
+                        )
+                    } else {
+                        query * 0.0
+                    },
+                );
             }
-            x = x + self.linear(T::cat(responses, 1), "kidra.exchange.out.weight");
+            x = x + self.matmul(T::cat(responses, 1), exchange.out.clone());
         }
         let logits = self.linear(
             self.norm(

@@ -65,7 +65,7 @@ def parameter_layout(path, plan):
         if not 2 <= length <= 16*1024*1024:
             raise ValueError('invalid SafeTensors header length')
         header = json.loads(stream.read(length))
-    usage = {}
+    usage, largest = {}, {}
     for name, tensor in header.items():
         if name == '__metadata__':
             continue
@@ -74,14 +74,16 @@ def parameter_layout(path, plan):
             layer = int(name.split('.')[2])
             target = plan['layers'][layer]
         key = owner_key(target)
-        usage[key] = usage.get(key, 0)+4*math.prod(tensor['shape'])
-    return usage
+        size = 4*math.prod(tensor['shape'])
+        usage[key] = usage.get(key, 0)+size
+        largest[key] = max(largest.get(key, 0), size)
+    return usage, largest
 
 
-def layout_admission(layout, observation, gpu_uuids, reserve_mib, host_reserve_mib, optimizer='adamw'):
+def layout_admission(layout, observation, gpu_uuids, reserve_mib, host_reserve_mib,
+                     optimizer='adamw', *, largest=None, multi_target=False):
     if optimizer not in {'adamw','sgd'}:
         raise ValueError('unknown optimizer accounting')
-    copies, persistent = (7,4) if optimizer == 'adamw' else (3,2)
     devices = {d['uuid']: d for d in observation.get('devices', [])}
     records = {}
     for owner, weights in layout.items():
@@ -91,12 +93,17 @@ def layout_admission(layout, observation, gpu_uuids, reserve_mib, host_reserve_m
             uuid = gpu_uuids[int(owner.split(':')[1])]
             free, reserve = devices[uuid]['free_mib'], reserve_mib
         available = max(0, (free-reserve)*1024*1024) if free is not None else None
-        records[owner] = dict(parameter_bytes=weights, persistent_bytes=persistent*weights,
-                              transactional_step_bytes=copies*weights, available_after_reserve_bytes=available)
+        persistent = (4 if optimizer == 'adamw' else 2)*weights
+        candidate = 3*weights if optimizer == 'adamw' else (largest[owner] if largest else weights)
+        step = persistent+candidate
+        known = step+weights if multi_target and optimizer == 'sgd' else step
+        records[owner] = dict(parameter_bytes=weights, persistent_bytes=persistent,
+                              transactional_step_bytes=step, known_required_bytes=known,
+                              available_after_reserve_bytes=available)
     return dict(devices=records,
-                admitted=all(d['available_after_reserve_bytes'] is not None and d['transactional_step_bytes'] <= d['available_after_reserve_bytes'] for d in records.values()),
-                known_oversized=any(d['available_after_reserve_bytes'] is not None and d['transactional_step_bytes'] > d['available_after_reserve_bytes'] for d in records.values()),
-                excludes='activations, recomputation accumulator, workspace, allocator, transfers and checkpoint/import staging')
+                admitted=all(d['available_after_reserve_bytes'] is not None and d['known_required_bytes'] <= d['available_after_reserve_bytes'] for d in records.values()),
+                known_oversized=any(d['available_after_reserve_bytes'] is not None and d['known_required_bytes'] > d['available_after_reserve_bytes'] for d in records.values()),
+                excludes='activations, workspace, allocator, transfers and checkpoint/import staging')
 
 
 def cuda_model_gates(precision, device_count):

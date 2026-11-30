@@ -315,19 +315,24 @@ impl Model {
         if !value.is_finite() {
             return Err("nonfinite loss".into());
         }
-        let gradients = loss.backward();
+        let mut gradients = loss.backward();
         let mut gs = BTreeMap::new();
         for (name, p) in &self.parameters {
-            let g = match p.grad(&gradients) {
+            let g = match p.grad_remove(&mut gradients) {
                 Some(g) => g,
                 None if self.remix.is_some() => p.clone().zeros_like().detach(),
                 None => return Err(format!("missing gradient {name}")),
             };
             gs.insert(name.clone(), g);
         }
+        drop(gradients);
         self.apply_gradients(value, gs)
     }
-    fn apply_gradients(&mut self, value: f32, gs: BTreeMap<String, T>) -> Result<Metrics, String> {
+    fn apply_gradients(
+        &mut self,
+        value: f32,
+        mut gs: BTreeMap<String, T>,
+    ) -> Result<Metrics, String> {
         if !self.training
             || !value.is_finite()
             || !self.learning_rate.is_finite()
@@ -368,10 +373,17 @@ impl Model {
             .transpose()?;
         let mut next = BTreeMap::new();
         for (name, p) in &self.parameters {
+            // Keep the original parameters untouched until all candidates pass. Each
+            // candidate replaces a gradient in memory instead of accumulating another
+            // complete parameter set alongside every gradient.
+            let gradient = gs
+                .remove(name)
+                .ok_or_else(|| format!("missing gradient {name}"))?;
             let updated = if let Some(adam) = &adam_next {
+                drop(gradient);
                 adam.parameter(name, p.clone().detach(), self.learning_rate)
             } else {
-                p.clone().detach() - gs[name].clone() * scale
+                p.clone().detach() - gradient * scale
             };
             if !finite(&updated).map_err(|e| format!("updated parameter {name}: {e}"))? {
                 return Err(format!("nonfinite updated parameter {name}"));

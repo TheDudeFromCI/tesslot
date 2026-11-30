@@ -103,9 +103,11 @@ fn selecting_adamw_and_relocating_use_the_same_budget_before_changing_state() {
         workspace_bytes: None,
     }]);
     model.configure_runtime(plan.clone()).unwrap();
+    let estimate = &model.estimate_by_device().unwrap()[0];
+    assert!(estimate.state.update_temporaries < weights);
     assert_eq!(
-        model.estimate_by_device().unwrap()[0].known_required_bytes,
-        3 * weights
+        estimate.known_required_bytes,
+        2 * weights + estimate.state.update_temporaries
     );
     let rate = model.learning_rate;
     let error = model.enable_adamw(Default::default(), 0.001).unwrap_err();
@@ -121,6 +123,48 @@ fn selecting_adamw_and_relocating_use_the_same_budget_before_changing_state() {
     let estimate = &model.estimate_by_device().unwrap()[0];
     assert_eq!(estimate.known_required_bytes, 7 * weights);
     assert!(estimate.budget.is_none());
+}
+
+#[test]
+fn multi_target_replay_checks_its_extra_gradient_storage_before_updating() {
+    let identity = serde_json::from_str::<tesslot_dataset::TokenizerIdentity>(include_str!(
+        "../../../fixtures/tokenizer-identity.json"
+    ))
+    .unwrap();
+    let mut model = Model::remix_demo(identity.clone(), 7, 42, true).unwrap();
+    let sample = tesslot_dataset::Reader::new(
+        std::io::Cursor::new(include_bytes!("../../../fixtures/autograd.jsonl")),
+        identity,
+        tesslot_dataset::Limits::default(),
+    )
+    .unwrap()
+    .next()
+    .unwrap()
+    .unwrap();
+    assert!(
+        sample
+            .rows
+            .iter()
+            .filter(|row| row.loss_weight > 0.0)
+            .count()
+            > 1
+    );
+    let mut plan = Plan::cpu(1, 65536);
+    plan.device_budgets = Some(vec![DeviceBudget {
+        target: Target::Cpu,
+        budget_bytes: model.estimate_by_device().unwrap()[0].known_required_bytes,
+        reserve_bytes: 0,
+        workspace_bytes: None,
+    }]);
+    model.configure_runtime(plan).unwrap();
+    let error = model.train_remix_recomputed(&sample).unwrap_err();
+    assert!(
+        error.contains("multi-target replay: device memory budget exceeded"),
+        "{error}"
+    );
+    assert_eq!(model.step, 0);
+    assert_eq!(model.remix_state().unwrap().completed_samples, 0);
+    assert_eq!(model.train_remix_step(&sample).unwrap().step, 1);
 }
 
 #[test]
