@@ -359,7 +359,7 @@ impl Service {
             checkpoint: None,
         };
         write_job(directory.path(), &job)?;
-        directory.keep();
+        let _ = directory.keep();
         sync_directory(&self.root)?;
         state.jobs.insert(id.clone(), job.clone());
         self.launch(state, &id, job)
