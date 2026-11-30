@@ -1,4 +1,4 @@
-//! Tiny CPU full-parameter SFT with epoch-boundary checkpoints; no persistent jobs yet.
+//! Full-parameter SFT and checkpoint support.
 //! Each trajectory retains its graph through every storage chunk. Numerator
 //! gradients accumulate across samples and are normalized once per optimizer step.
 
@@ -13,6 +13,8 @@ use tesslot_tensor::{Cache, Model, Parameters, Prediction};
 pub mod checkpoint;
 /// Allocation-free, per-device memory planning for future pretrained training.
 pub mod feasibility;
+/// Native Qwen/Remix training shared by CLI and server jobs.
+pub mod remix;
 
 type State = BTreeMap<String, Vec<Vec<f32>>>;
 

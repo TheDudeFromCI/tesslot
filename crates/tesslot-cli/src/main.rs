@@ -34,6 +34,9 @@ enum Command {
     Serve {
         #[arg(long)]
         tiny_experiment: bool,
+        /// Enable persistent training jobs with a local operator-owned catalog JSON.
+        #[arg(long)]
+        training_catalog: Option<PathBuf>,
     },
     /// Validate a complete export against a trusted tokenizer identity JSON.
     Validate {
@@ -340,9 +343,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Config => println!("{}", serde_json::to_string_pretty(&config)?),
-        Command::Serve { tiny_experiment } => {
+        Command::Serve {
+            tiny_experiment,
+            training_catalog,
+        } => {
             tracing::info!(bind=%config.bind, tiny_experiment, "starting local server");
-            if tiny_experiment {
+            if let Some(catalog) = training_catalog {
+                tesslot_api::serve_training(&config, &catalog, tiny_experiment).await?;
+            } else if tiny_experiment {
                 tesslot_api::serve_experimental(&config).await?;
             } else {
                 tesslot_api::serve(&config).await?;

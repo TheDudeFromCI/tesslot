@@ -2,9 +2,10 @@
 
 This first 3a increment trains `kidra-reference/2` on validated native exports.
 It builds on the existing CPU autograd gates. Milestone 2 tiny-model Qwen/CUDA gates now pass on main; this increment does not establish model-sized pretrained training.
-The first 3b checkpoint increment is also available below. Persistent jobs and
-the real 3c training experiment remain unimplemented. The
-[3c preflight](milestone-3c.md) now provides analytical memory accounting.
+The initial 3b checkpoint increment is documented below. The native Qwen/Remix
+trainer now also supports [persistent training jobs](training.md#managed-training-jobs).
+The [3c feasibility notes](milestone-3c.md) preserve the analytical preflight and
+model-sized experiment context.
 
 ## Run
 
@@ -107,7 +108,7 @@ The command above completed four AdamW updates with default model seed 42 and
 reduced measured training loss from approximately **4.849997** to **4.650741**.
 No large weights were downloaded and no CUDA or BF16 result is claimed.
 
-## Next increments
+## Initial follow-up plan (historical)
 
 3b still needs persistent jobs, pause/resume/stop controls at arbitrary completed
 optimizer boundaries, and supported placement migration. The HTTP/dashboard

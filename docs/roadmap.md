@@ -55,17 +55,24 @@ CPU evidence also includes the [tiny base model](tiny-qwen-experiment.md),
 [two-window echo](two-window-echo.md), [held-out copying](echo-generalization.md)
 and [whole-trajectory Qwen/Remix execution](qwen-remix-training.md).
 Next, implement trajectory-level evaluation, correct accumulation and backend jobs.
-Large pretrained SFT follows explicit memory measurements. The asymmetric
+Large pretrained SFT uses explicit device plans and per-device budgets. The asymmetric
 two-device FP32 numerical gate has passed; multi-device mixed precision and
 production memory/performance qualification remain Milestone 4 work.
 
 ## Current milestone-3 increment
 
-The separate tiny CPU 3a training path implements attached trajectory objectives, full-parameter SGD/AdamW, schedules,
-accumulation/clipping, deterministic data ordering and evaluation. See
-[Milestone 3 results and remaining work](milestone-3.md). Final weight export
-remains distinct from the new epoch-boundary 3b checkpoints and CLI resume.
-Persistent jobs, arbitrary optimizer-boundary recovery and placement migration
-remain open. The initial [3c preflight](milestone-3c.md) now reports per-device
-parameter/state estimates and source-header compatibility; the real 0.6B
-experiment still requires model-sized memory and execution qualification.
+Milestone 3a delivers tiny CPU full-parameter SFT, including attached trajectory
+objectives, SGD and AdamW, schedules, accumulation, clipping and evaluation.
+
+Milestone 3b adds epoch checkpoints for the CPU reference, periodic Qwen/Remix
+checkpoints, and [persistent local jobs](training.md#managed-training-jobs).
+The training API and dashboard support update-boundary pause/stop, restart
+recovery, and resuming on a selected runtime plan. The tiny-Qwen CPU fixture
+verifies persistent controls and a runtime-plan change across resume.
+
+Milestone 3c uses the working single-device 0.6B CUDA training baseline reported
+by the operator. The opt-in [capacity suite](local-regression-tests.md) records
+hardware-specific limits without making them an implementation prerequisite.
+A post-milestone CUDA regression run is reserved for the operator before
+Milestone 4. Memory optimization, 1.7B feasibility and broader multi-device
+qualification remain subsequent work.

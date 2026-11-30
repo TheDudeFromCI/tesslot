@@ -6,7 +6,7 @@ transformer. Tesslot and the trainable Kidra model are separate components.
 The foundation provides a deterministic CPU reference, native Trajectory Remix
 validation, Qwen-derived numerical execution and opt-in full-parameter training
 experiments, plus a local API/dashboard. User-supplied HF checkpoints can be loaded
-and converted; production inference/training services and real tools are future work.
+and converted. Managed training is available on a loopback server, with production inference and real tools planned.
 Optional CUDA execution has passed the [tiny-model workstation gates](docs/validation/milestone-2-cuda.md).
 
 ## Run
@@ -24,8 +24,8 @@ cargo run --locked -- --config tesslot.json serve
 
 Open **http://127.0.0.1:8080**. The dashboard polls the public API for actual uptime,
 CPU information and backend availability. Inference, Agents, Training and
-Evaluation navigation shows the implementation boundary. Execution routes return
-structured 501 errors. Non-loopback binds fail until authentication exists.
+Evaluation navigation shows available workspaces. Training controls appear when a
+catalog is configured. Reserved execution routes return structured 501 errors. Non-loopback binds fail until authentication exists.
 
 `demo` performs actual FP32 multi-window teacher-forced forward passes without
 recording an autograd graph, and reports loss, effective weights and decision
@@ -61,8 +61,7 @@ The differentiable CPU model and native Qwen3 config inspection are now availabl
 metadata without downloading weights.
 See the [completion increment and commands](docs/milestone-2-completion.md), plus
 [historical milestone-2 results](docs/milestone-2.md). All nine CUDA hardware gates
-now pass on the supplied workstation run. Production pretrained inference and the
-training job service remain future work. Native tokenizer
+now pass on the supplied workstation run. The native Qwen/Remix engine also runs the managed training jobs described below. Native tokenizer
 loading and SafeTensors inspection/import are described in the
 [FP32 and artifact import increment](docs/milestone-2-import.md).
 
@@ -90,6 +89,14 @@ Run the opt-in local model regression suite with `python scripts/test-pretrained
 It collects forward/backward, update, capacity, held-out pilot and restart checks;
 uses temporary scratch space; and exports diagnostics only on failure. See the
 [local regression test guide](docs/local-regression-tests.md) for the full command.
+
+## Managed training
+
+Run `tesslot serve --training-catalog training-catalog.json` to enable persistent
+full-parameter Qwen/Remix training jobs on registered local models and datasets.
+Use the Training workspace or native API to start, pause, resume, or stop jobs.
+See [managed training](docs/training.md#managed-training-jobs) for catalog setup,
+checkpoint recovery, and device plans.
 
 ## Design and status
 

@@ -1,5 +1,15 @@
 # Milestone 3c — 0.6B feasibility preflight
 
+The working 0.6B single-device CUDA training baseline includes finite
+full-parameter SGD updates, held-out evaluation and exact checkpoint restart in
+a short local run. The [opt-in suite](local-regression-tests.md) continues to
+measure capacity for each selected device profile. The remaining Milestone 3
+job lifecycle was developed against the tiny-Qwen CPU fixture. Hardware-specific
+memory tuning is deferred and the operator will repeat CUDA regression tests
+before Milestone 4.
+
+## Original preflight (historical)
+
 The allocation-free preflight is implemented. **The real 0.6B full-parameter
 training experiment has not run, and Milestone 3c is not complete.** Main now includes bounded Qwen/Remix execution, conversion and passing tiny-model
 workstation CUDA gates. Model-sized memory/precision qualification, large-model

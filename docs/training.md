@@ -3,8 +3,8 @@
 Milestone 1 had no trainer. The current [Qwen/Remix CPU gate](qwen-remix-training.md)
 performs actual full-parameter AdamW updates with weighted trajectory loss and
 attached projected KV across export chunks. The opt-in echo/corpus experiments
-remain separate. Production jobs, large pretrained training and GPU execution
-are still later gates.
+remain separate. The native trainer supports converted Qwen artifacts and is shared
+by the foreground CLI and the managed job service.
 
 Full-parameter SFT is mandatory. Every compatible pretrained parameter and all
 new window/global parameters must be eligible for optimization. LoRA is not a
@@ -71,3 +71,65 @@ future reward attachment, without selecting or implementing an RL algorithm now.
 The separate `tesslot-train` crate and `train` CLI implement schedules, weighted
 accumulation, SGD/AdamW and checksummed epoch-boundary CPU restart. This is
 distinct from the Qwen/Remix workflow; see [Milestone 3](milestone-3.md).
+
+## Managed training jobs
+
+Start the loopback server with an operator-owned catalog:
+
+```sh
+cargo run --locked -- serve --training-catalog training-catalog.json
+```
+
+The catalog names existing local artifacts. Relative paths resolve from the
+catalog directory. The server creates and exclusively locks the state directory.
+For example, after converting a local model and exporting compatible trajectories:
+
+```json
+{
+  "state_dir": "training-state",
+  "datasets": {
+    "pilot": {
+      "export": "datasets/train.jsonl",
+      "validation": "datasets/validation.jsonl"
+    }
+  },
+  "models": {
+    "kidra": {"directory": "converted-kidra", "max_bytes": 4294967296}
+  },
+  "runtimes": {"gpu": "runtime-cuda.json"}
+}
+```
+
+The validation export and runtime map are optional. CPU FP32 is always selectable.
+For CUDA, build with `--features cuda` and register an existing runtime plan JSON.
+Use a dedicated state directory, and keep dataset, model and runtime files stable
+during jobs. HTTP clients select catalog IDs; they cannot supply filesystem paths.
+One managed job runs at a time.
+
+Open `/#training` in the dashboard, or use the endpoints under
+`/api/window-v1`:
+
+| Method and path | Behavior |
+| --- | --- |
+| GET `training/datasets` | List dataset, model, and runtime IDs |
+| POST `training/jobs` | Start a job with `dataset_id`, `model_id`, and `mode: "full_parameter_sft"` |
+| GET `training/jobs`, `training/jobs/{id}` | Read job state, latest update metrics, and last saved step |
+| POST `training/jobs/{id}/pause` | Save at a completed optimizer boundary and enter `paused` |
+| POST `training/jobs/{id}/resume` | Continue a paused, interrupted, or failed job. Optional JSON `{"runtime_id":"cpu"}` selects a different registered runtime |
+| POST `training/jobs/{id}/stop` | Save at a completed optimizer boundary and enter the terminal `stopped` state |
+
+Job creation also accepts `steps` (total updates, default 20),
+`checkpoint_every` (default 20), `optimizer` (`sgd` by default or `adamw`),
+`learning_rate`, and `runtime_id`. Checkpoint cadence follows total completed
+updates across resumes. Pause and stop return immediately. Poll until the
+requested state is durable. A subsequent resume can reload the same FP32 weights,
+optimizer state, and dataset cursor on a different supported device plan.
+Numerical agreement across precision or device changes depends on that plan.
+
+The service keeps the last committed recovery checkpoint per job and may briefly
+need disk space for its replacement. A clean server shutdown pauses active
+training at a safe boundary. After unexpected process exit, running jobs appear
+as `interrupted` and can be resumed explicitly. Live progress ahead of the last
+durable checkpoint is replayed. Persisted pause and stop requests survive a
+restart at the last durable checkpoint. For export or foreground resume, the
+current checkpoint slot is recorded in `training-state/<job-id>/job.json`.

@@ -10,7 +10,7 @@ const workspaces = {
   ],
   training: [
     "Training",
-    "Full-parameter supervised fine-tuning, validation and resumable checkpoints are planned for milestone 3.",
+    "Run full-parameter supervised fine-tuning on registered datasets and models.",
   ],
   evaluation: [
     "Evaluation",
@@ -26,6 +26,8 @@ function workspace() {
     ? location.hash.slice(1)
     : "inference";
   const [title, description] = workspaces[key];
+  document.getElementById("training-panel").hidden =
+    key !== "training" || status?.capabilities.training !== "available";
   document.getElementById("tiny-panel").hidden = ![
     "inference",
     "training",
@@ -53,7 +55,11 @@ function workspace() {
   );
   set(
     "capability-detail",
-    "Use the CLI for the implemented CPU reference and dataset validator. Execution controls become available when their backend is implemented.",
+    key === "training"
+      ? status?.capabilities.training === "available"
+        ? "Jobs and checkpoints are saved on this server."
+        : "Start the server with a training catalog to enable jobs."
+      : "Use the CLI for the CPU reference and dataset validator.",
   );
 }
 async function poll() {
@@ -90,6 +96,7 @@ async function poll() {
     set("updated", `Status unavailable: ${error.message}`);
   }
   workspace();
+  if (!document.getElementById("training-panel").hidden) await refreshTraining();
   setTimeout(poll, 3000);
 }
 window.addEventListener("hashchange", workspace);
@@ -406,3 +413,133 @@ async function corpusPoll() {
   setTimeout(corpusPoll, 1500);
 }
 corpusPoll();
+
+
+async function trainingRequest(path, body) {
+  const response = await fetch(tinyBase + "training/" + path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.message ?? `HTTP ${response.status}`);
+  return value;
+}
+
+function fillTrainingSelect(id, values) {
+  const select = document.getElementById(id);
+  const previous = select.value;
+  if (values.length === select.options.length &&
+      values.every((value, index) => select.options[index].value === value)) return;
+  select.replaceChildren(...values.map((value) => new Option(value, value)));
+  if (values.includes(previous)) select.value = previous;
+}
+
+let trainingCatalog = null;
+const jobCards = new Map();
+function renderJobs(jobs) {
+  const section = document.getElementById("training-jobs");
+  const active = jobs.some((job) => ["running", "pausing", "stopping"].includes(job.status));
+  document.getElementById("training-start").disabled = active;
+  for (const job of jobs) {
+    let card = jobCards.get(job.id);
+    if (!card) {
+      const root = document.createElement("article");
+      root.className = "workspace";
+      const title = document.createElement("h3");
+      const metrics = document.createElement("p");
+      const runtime = document.createElement("select");
+      runtime.setAttribute("aria-label", "Resume runtime");
+      runtime.append(...trainingCatalog.runtimes.map((id) => new Option(id, id)));
+      runtime.value = job.runtime_id;
+      const actions = {};
+      for (const [action, label] of Object.entries({
+        pause: "Pause after update", resume: "Resume", stop: "Stop after update"
+      })) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.onclick = () => mutateTraining(
+          `jobs/${encodeURIComponent(job.id)}/${action}`,
+          action === "resume" ? { runtime_id: runtime.value } : {},
+        );
+        actions[action] = button;
+      }
+      root.append(title, metrics, runtime, ...Object.values(actions));
+      section.append(root);
+      card = { root, title, metrics, runtime, actions };
+      jobCards.set(job.id, card);
+    }
+    const { title, metrics, runtime, actions } = card;
+    title.textContent = `${job.dataset_id} · ${job.model_id} · ${job.status}`;
+    const progress = job.progress;
+    const detail = [
+      `Update ${progress.step} of ${job.steps}`,
+      `Saved update ${job.checkpoint_step ?? "—"}`,
+      `Runtime ${job.runtime_id}`,
+      progress.loss == null ? null : `Loss ${progress.loss.toFixed(4)}`,
+      progress.validation_loss == null ? null : `Validation ${progress.validation_loss.toFixed(4)}`,
+      job.error,
+    ];
+    metrics.textContent = detail.filter(Boolean).join(" · ");
+    const resumable = ["paused", "interrupted", "failed"].includes(job.status);
+    runtime.hidden = !resumable;
+    actions.resume.hidden = !resumable;
+    actions.resume.disabled = active;
+    actions.pause.hidden = job.status !== "running";
+    actions.stop.hidden = !["running", "pausing", "paused", "interrupted"].includes(job.status);
+  }
+  const ids = new Set(jobs.map((job) => job.id));
+  for (const [id, card] of jobCards) {
+    if (!ids.has(id)) {
+      card.root.remove();
+      jobCards.delete(id);
+    }
+  }
+}
+
+let trainingRefresh = 0;
+async function refreshTraining() {
+  const generation = ++trainingRefresh;
+  try {
+    const [catalog, result] = await Promise.all([
+      trainingRequest("datasets"), trainingRequest("jobs")
+    ]);
+    if (generation !== trainingRefresh) return;
+    trainingCatalog = catalog;
+    fillTrainingSelect("training-dataset", catalog.datasets);
+    fillTrainingSelect("training-model", catalog.models);
+    fillTrainingSelect("training-runtime", catalog.runtimes);
+    renderJobs(result.jobs);
+  } catch (error) {
+    if (generation === trainingRefresh) {
+      set("training-message", error.message);
+      document.getElementById("training-start").disabled = true;
+    }
+  }
+}
+
+async function mutateTraining(path, body) {
+  try {
+    await trainingRequest(path, body);
+    set("training-message", "");
+  } catch (error) {
+    set("training-message", error.message);
+  }
+  await refreshTraining();
+}
+
+document.getElementById("training-form").onsubmit = (event) => {
+  event.preventDefault();
+  const value = (id) => document.getElementById("training-" + id).value;
+  document.getElementById("training-start").disabled = true;
+  mutateTraining("jobs", {
+    dataset_id: value("dataset"),
+    model_id: value("model"),
+    runtime_id: value("runtime"),
+    steps: Number(value("steps")),
+    checkpoint_every: Number(value("interval")),
+    optimizer: value("optimizer"),
+    mode: "full_parameter_sft",
+  });
+};
